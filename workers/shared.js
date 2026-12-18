@@ -1,0 +1,77 @@
+// Shared helpers for upload + apps workers.
+export const MAX_BYTES = 2 * 1024 * 1024;
+
+export function json(obj, status = 200, extra = {}) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra },
+  });
+}
+
+export function err(code, message, status, requestId) {
+  return json({ ok: false, error: { code, message, request_id: requestId } }, status);
+}
+
+export function newRequestId() {
+  return crypto.randomUUID().slice(0, 8);
+}
+
+export function newAppId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16)); // 128-bit
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+export async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function extractTitle(html, fallback) {
+  const m = html.match(/<title[^>]*>([^<]{1,120})<\/title>/i);
+  const t = m ? m[1].trim().replace(/\s+/g, " ") : "";
+  return t || fallback || "Web App";
+}
+
+// Detect references to local relative files that a single-file upload cannot include.
+export function relativeRefWarnings(html) {
+  const warnings = [];
+  const re = /(?:src|href)\s*=\s*["'](?!https?:|data:|blob:|#|\/\/|\/)([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(html)) && warnings.length < 10) warnings.push(m[1]);
+  return warnings;
+}
+
+export function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Inject PWA meta into uploaded HTML without altering its own content otherwise.
+export function injectMeta(html, { id, title }) {
+  const hasViewport = /<meta[^>]+name\s*=\s*["']viewport["']/i.test(html);
+  const tags = [
+    ...(hasViewport ? [] : [`<meta name="viewport" content="width=device-width, initial-scale=1">`]),
+    `<meta name="apple-mobile-web-app-capable" content="yes">`,
+    `<meta name="mobile-web-app-capable" content="yes">`,
+    `<meta name="apple-mobile-web-app-status-bar-style" content="default">`,
+    `<meta name="apple-mobile-web-app-title" content="${escapeHtml(title)}">`,
+    `<link rel="apple-touch-icon" href="/a/${id}/icon.png">`,
+    `<link rel="manifest" href="/a/${id}/manifest.json">`,
+  ].join("\n");
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${tags}\n</head>`);
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (h) => `${h}\n${tags}`);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (h) => `${h}\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${escapeHtml(title)}</title>\n${tags}\n</head>`);
+  return `<!DOCTYPE html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${escapeHtml(title)}</title>\n${tags}\n</head><body>\n${html}\n</body></html>`;
+}
+
+export function manifestFor(id, title) {
+  return {
+    name: title,
+    short_name: title.slice(0, 12),
+    start_url: `/a/${id}`,
+    scope: `/a/${id}`,
+    display: "standalone",
+    background_color: "#111111",
+    theme_color: "#111111",
+    icons: [{ src: `/a/${id}/icon.png`, sizes: "180x180", type: "image/png", purpose: "any" }],
+  };
+}
