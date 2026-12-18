@@ -1,0 +1,7 @@
+name = "html-apps"
+main = "workers/apps.js"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "APPS_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
