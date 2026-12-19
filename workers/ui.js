@@ -131,6 +131,9 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 .dragging{outline:2px dashed var(--accent);outline-offset:-8px}
 .token-out{word-break:break-all;font-family:ui-monospace,monospace;background:rgba(255,179,64,.15);padding:12px;border-radius:12px}
 @media (prefers-reduced-motion:reduce){.skel-line{animation:none}}
+.notice-card{position:relative;text-align:left}
+.notice-close{position:absolute;top:12px;right:12px;border-radius:50%;width:36px;height:36px;padding:0}
+.notice-body{white-space:pre-wrap;line-height:1.7}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -206,7 +209,8 @@ async function boot() {
   app.replaceChildren(skeletonCards());
   const status = await api("/api/bootstrap-status").catch(() => ({}));
   maint = status.maintenance || null;
-  try { me = (await api("/api/me")).principal; }
+  let pendingNotice = null;
+  try { const d = await api("/api/me"); me = d.principal; pendingNotice = d.notice; }
   catch {
     if (maint && maint.active && !status.needsSetup) return renderMaintenance();
     return renderLogin(status);
@@ -225,6 +229,7 @@ async function boot() {
       }));
     document.getElementById("banner").replaceChildren(b);
   }
+  if (pendingNotice) showNotice(pendingNotice);
   document.getElementById("who").textContent = me.username;
   const badge = document.getElementById("role-badge");
   badge.hidden = false; badge.textContent = me.role;
@@ -682,7 +687,7 @@ async function renderOverview() {
       + (auditBody.hidden ? "▸ 點擊展開" : "▾ 點擊收合");
   });
   auditCard.append(auditToggle, auditBody);
-  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), auditCard);
+  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
 }
 
 // ---------- 帳號管理 ----------
@@ -1078,6 +1083,56 @@ function renderMaintenance() {
   const adminLogin = btn("管理員登入", "small", () => { clearTimeout(timer); renderLogin(); });
   card.append(retry, el("p", ""), adminLogin);
   app.replaceChildren(card);
+}
+
+
+function showNotice(notice) {
+  const overlay = el("div", "qr-overlay");
+  const card = el("div", "card glass qr-card notice-card");
+  const close = btn("✕", "small notice-close", async () => {
+    overlay.remove();
+    try { await apiJson("/api/notice/seen", "POST", { version: notice.version }); } catch {}
+  });
+  card.append(close, el("h2", "", "📢 " + notice.title),
+    el("p", "notice-body", notice.body),
+    btn("知道了", "primary", () => close.click()));
+  overlay.append(card);
+  document.body.append(overlay);
+}
+async function noticeCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "登入通知"));
+  let cfg = null;
+  try { cfg = (await api("/api/admin/notice")).notice; } catch (e) {
+    card.append(el("p", "err", e.message)); return card;
+  }
+  const enabled = el("input"); enabled.type = "checkbox"; enabled.checked = !!(cfg && cfg.enabled);
+  const enLabel = el("label", "row"); enLabel.append(enabled, el("span", "", "啟用登入通知彈窗"));
+  const title = el("input"); title.placeholder = "通知標題"; title.value = cfg ? cfg.title : "";
+  const body = el("textarea"); body.rows = 4; body.placeholder = "通知內容";
+  body.value = cfg ? cfg.body : "";
+  const starts = el("input"); starts.type = "datetime-local";
+  if (cfg && cfg.startsAt) {
+    const d = new Date(cfg.startsAt);
+    starts.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+  const msg = el("p", "muted");
+  card.append(enLabel, el("label", "", "標題"), title,
+    el("label", "", "內容"), body,
+    el("label", "", "生效時間（選填，留空立即生效）"), starts,
+    btn("儲存通知", "primary", async () => {
+      try {
+        await apiJson("/api/admin/notice", "PUT", {
+          enabled: enabled.checked, title: title.value, body: body.value,
+          startsAt: starts.value ? new Date(starts.value).toISOString() : null,
+        });
+        msg.textContent = "已儲存，使用者下次登入將看到彈窗（已讀者因版本更新會再看到）。";
+      } catch (e) { msg.textContent = e.message; }
+    }),
+    btn("預覽", "small", () => showNotice({ title: title.value || "（標題）",
+      body: body.value || "（內容）", version: "preview" })),
+    msg);
+  return card;
 }
 
 async function maintenanceCard() {

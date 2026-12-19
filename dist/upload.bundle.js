@@ -1,6 +1,19 @@
 // workers/shared.js
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
+async function listAllKeys(env, prefix = "") {
+  const names = [];
+  let cursor;
+  for (; ; ) {
+    const page = await env.APPS_KV.list({ prefix, limit: 1e3, ...cursor ? { cursor } : {} });
+    for (const k of page.keys) names.push(k.name);
+    if (page.list_complete || !page.cursor) break;
+    cursor = page.cursor;
+  }
+  return names;
+}
+var normalizeTitle = (t) => typeof t === "string" && t.trim() ? t.trim().slice(0, 120) : null;
+var normalizeNote = (n) => typeof n === "string" ? n.trim().slice(0, 500) : "";
 function validatePngIcon(bytes, size) {
   if (!bytes || bytes.length < 24) return false;
   const magic = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -49,7 +62,6 @@ function relativeRefWarnings(html) {
 
 // workers/auth.js
 var SESSION_COOKIE = "__Host-session";
-var LEGACY_COOKIE = "__Host-upload_auth";
 var PBKDF2_ITERATIONS = 1e5;
 var SESSION_TTL = 7 * 24 * 3600;
 var ADMIN_SESSION_TTL = 24 * 3600;
@@ -103,24 +115,22 @@ var validUsername = (u) => /^[A-Za-z0-9_.-]{2,32}$/.test(u || "");
 var validPassword = (p) => typeof p === "string" && p.length >= 10 && p.length <= 256;
 async function getUser(env, username) {
   const raw = await env.APPS_KV.get(`user:${username}`);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 async function listUsernames(env) {
-  const raw = await env.APPS_KV.get("users:index");
-  return raw ? JSON.parse(raw) : [];
+  const names = await listAllKeys(env, "user:");
+  return names.map((k) => k.slice(5)).filter(Boolean).sort();
 }
 async function saveUser(env, user) {
   await env.APPS_KV.put(`user:${user.username}`, JSON.stringify(user));
-  const names = await listUsernames(env);
-  if (!names.includes(user.username)) {
-    names.push(user.username);
-    await env.APPS_KV.put("users:index", JSON.stringify(names));
-  }
 }
 async function removeUser(env, username) {
   await env.APPS_KV.delete(`user:${username}`);
-  const names = (await listUsernames(env)).filter((n) => n !== username);
-  await env.APPS_KV.put("users:index", JSON.stringify(names));
 }
 var publicUser = (u) => ({
   username: u.username,
@@ -130,7 +140,7 @@ var publicUser = (u) => ({
   createdAt: u.createdAt,
   createdBy: u.createdBy,
   lastLoginAt: u.lastLoginAt || null,
-  backupQuotaBytes: u.backupQuotaBytes || null
+  backupQuotaBytes: u.backupQuotaBytes ?? null
 });
 async function audit(env, actor, action, detail = {}) {
   const key = `audit:${(/* @__PURE__ */ new Date()).toISOString()}:${randomToken(6)}`;
@@ -168,26 +178,20 @@ async function destroySession(req, env) {
   if (token) await env.APPS_KV.delete(`session:${await sha256Hex(token)}`);
 }
 var clearCookies = () => [
-  `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
-  `${LEGACY_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`
+  `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`
 ];
-async function legacyToken(env) {
-  return sha256Hex("html-app-host:" + (env.UPLOAD_PASSWORD || ""));
-}
-var legacyEnabled = (env) => !!env.UPLOAD_PASSWORD && String(env.LEGACY_LOGIN || "on").toLowerCase() !== "off";
-async function legacyPasswordOk(env, password) {
-  return legacyEnabled(env) && typeof password === "string" && constantTimeEqual(password, env.UPLOAD_PASSWORD);
-}
-async function legacyCookie(env) {
-  return `${LEGACY_COOKIE}=${await legacyToken(env)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`;
-}
 async function tokenPrincipal(req, env) {
   const auth = req.headers.get("authorization") || "";
   if (!auth.startsWith("Bearer hta_")) return null;
   const token = auth.slice(7).trim();
   const raw = await env.APPS_KV.get(`apitoken:${await sha256Hex(token)}`);
   if (!raw) return null;
-  const rec = JSON.parse(raw);
+  let rec;
+  try {
+    rec = JSON.parse(raw);
+  } catch {
+    return null;
+  }
   if (rec.revoked) return null;
   if (rec.expiresAt && Date.now() > Date.parse(rec.expiresAt)) return null;
   const user = await getUser(env, rec.owner);
@@ -198,7 +202,7 @@ async function tokenPrincipal(req, env) {
   }
   return {
     username: rec.owner,
-    role: user.role,
+    role: "user",
     legacy: false,
     mustChangePassword: false,
     token: { id: rec.id, name: rec.name, scopes: rec.scopes || [] }
@@ -211,7 +215,12 @@ async function principal(req, env) {
   if (token) {
     const raw = await env.APPS_KV.get(`session:${await sha256Hex(token)}`);
     if (raw) {
-      const session = JSON.parse(raw);
+      let session;
+      try {
+        session = JSON.parse(raw);
+      } catch {
+        return null;
+      }
       if (session.expiresAt > Date.now()) {
         const user = await getUser(env, session.username);
         if (user && !user.disabled && (user.sessionVersion || 1) === session.sessionVersion)
@@ -223,11 +232,6 @@ async function principal(req, env) {
           };
       }
     }
-  }
-  if (legacyEnabled(env)) {
-    const legacy = cookieValue(req, LEGACY_COOKIE);
-    if (legacy && constantTimeEqual(legacy, await legacyToken(env)))
-      return { username: "(legacy)", role: "admin", legacy: true, mustChangePassword: false };
   }
   return null;
 }
@@ -249,37 +253,70 @@ async function requireAuth(req, env, rid, { role = null, mutation = false } = {}
     return { response: err("CSRF", "\u7F3A\u5C11\u5B89\u5168\u6A19\u982D\u6216\u4F86\u6E90\u4E0D\u7B26", 403, rid) };
   const p = await principal(req, env);
   if (!p) return { response: err("AUTH", "\u672A\u767B\u5165\u6216\u767B\u5165\u5DF2\u5931\u6548", 401, rid) };
+  if (p.mustChangePassword) {
+    const path = new URL(req.url).pathname;
+    if (!["/api/me", "/api/change-password", "/api/logout"].includes(path))
+      return { response: err("FORBIDDEN", "\u9996\u6B21\u767B\u5165\u8ACB\u5148\u8B8A\u66F4\u5BC6\u78BC", 403, rid) };
+  }
   if (role === "admin" && p.role !== "admin")
     return { response: err("FORBIDDEN", "\u9700\u8981\u7BA1\u7406\u54E1\u6B0A\u9650", 403, rid) };
   return { principal: p };
 }
-var canAccessProject = (p, meta) => p.role === "admin" || meta.owner && meta.owner === p.username;
-var clientIp = (req) => req.headers.get("cf-connecting-ip") || (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "local";
+var canAccessProject = (p, meta) => p.token ? meta.owner && meta.owner === p.username : p.role === "admin" || meta.owner && meta.owner === p.username;
+var clientIp = (req) => req.headers.get("cf-connecting-ip") || "unknown";
+var rateKeys = (req, username) => [`ratelimit:${clientIp(req)}:${username}`, `ratelimit:acct:${username}`];
 async function rateLimitState(req, env, username) {
-  const raw = await env.APPS_KV.get(`ratelimit:${clientIp(req)}:${username}`);
-  if (!raw) return { locked: false };
-  const rec = JSON.parse(raw);
-  return { locked: rec.lockedUntil > Date.now(), retryAfterMs: rec.lockedUntil - Date.now() };
+  let retryAfterMs = 0;
+  for (const key of rateKeys(req, username)) {
+    const raw = await env.APPS_KV.get(key);
+    if (!raw) continue;
+    let rec;
+    try {
+      rec = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (rec.lockedUntil > Date.now())
+      retryAfterMs = Math.max(retryAfterMs, rec.lockedUntil - Date.now());
+  }
+  return { locked: retryAfterMs > 0, retryAfterMs };
 }
 async function recordLoginFailure(req, env, username) {
-  const key = `ratelimit:${clientIp(req)}:${username}`;
-  const raw = await env.APPS_KV.get(key);
-  const rec = raw ? JSON.parse(raw) : { count: 0, lockedUntil: 0 };
-  rec.count += 1;
-  if (rec.count >= MAX_FAILS) {
-    rec.lockedUntil = Date.now() + LOCK_MS * Math.min(8, 2 ** (rec.count - MAX_FAILS));
+  for (const key of rateKeys(req, username)) {
+    const raw = await env.APPS_KV.get(key);
+    let rec = { count: 0, lockedUntil: 0 };
+    if (raw) {
+      try {
+        rec = JSON.parse(raw);
+      } catch {
+      }
+    }
+    rec.count += 1;
+    if (rec.count >= MAX_FAILS) {
+      rec.lockedUntil = Date.now() + LOCK_MS * Math.min(8, 2 ** (rec.count - MAX_FAILS));
+    }
+    await env.APPS_KV.put(key, JSON.stringify(rec), { expirationTtl: 3600 });
   }
-  await env.APPS_KV.put(key, JSON.stringify(rec), { expirationTtl: 3600 });
 }
 async function clearLoginFailures(req, env, username) {
-  await env.APPS_KV.delete(`ratelimit:${clientIp(req)}:${username}`);
+  for (const key of rateKeys(req, username)) await env.APPS_KV.delete(key);
 }
 
 // workers/projects.js
 var MAX_VERSIONS = 3;
+var MAX_PROJECTS_PER_USER = 100;
+var MAX_USER_BYTES = 200 * 1024 * 1024;
+var randSuffix = () => [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("");
+var blobKeyFor = (id, version) => version && version.blob || `html:${id}:v${version ? version.v : 1}`;
+var iconKeyFor = (kind, id, version) => version && (kind === "icon180" ? version.iconKey180 : version.iconKey512) || `${kind}:${id}:v${version ? version.iconVersion : 1}`;
 async function getMeta(env, id) {
   const raw = await env.APPS_KV.get(`meta:${id}`);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 var saveMeta = (env, meta) => env.APPS_KV.put(`meta:${meta.id}`, JSON.stringify(meta));
 var currentVersion = (meta) => meta.versions ? meta.versions.find((v) => v.v === meta.currentVersion) : null;
@@ -345,39 +382,76 @@ function publicMeta(meta, appsOrigin2) {
     totalBytes: m.versions.reduce((s, v) => s + (v.size || 0) + (v.iconBytes || 0), 0)
   };
 }
-var publicVersions = (meta) => normalizeMeta(meta).versions.map((v) => ({
-  ...v,
-  current: v.v === meta.currentVersion,
-  pinned: (meta.pinnedVersions || []).includes(v.v)
-}));
+var publicVersions = (meta) => normalizeMeta(meta).versions.map((v) => {
+  const { blob, iconKey180, iconKey512, ...pub } = v;
+  return {
+    ...pub,
+    current: v.v === meta.currentVersion,
+    pinned: (meta.pinnedVersions || []).includes(v.v)
+  };
+});
 async function writeVersionBlobs(env, id, v, html, icons) {
-  await env.APPS_KV.put(`html:${id}:v${v}`, html);
+  const suffix = randSuffix();
+  const keys = { blob: `html:${id}:v${v}:${suffix}`, iconKey180: null, iconKey512: null };
+  await env.APPS_KV.put(keys.blob, html);
   if (icons) {
-    await env.APPS_KV.put(`icon180:${id}:v${v}`, icons.icon180Bytes);
-    await env.APPS_KV.put(`icon512:${id}:v${v}`, icons.icon512Bytes);
+    keys.iconKey180 = `icon180:${id}:v${v}:${suffix}`;
+    keys.iconKey512 = `icon512:${id}:v${v}:${suffix}`;
+    await env.APPS_KV.put(keys.iconKey180, icons.icon180Bytes);
+    await env.APPS_KV.put(keys.iconKey512, icons.icon512Bytes);
   }
+  return keys;
 }
-async function mirrorLegacy(env, id, html, icons) {
-  await env.APPS_KV.put(`html:${id}`, html);
-  if (icons) {
-    await env.APPS_KV.put(`icon180:${id}`, icons.icon180Bytes);
-    await env.APPS_KV.put(`icon512:${id}`, icons.icon512Bytes);
-  }
+async function clearLegacyMirrors(env, id, { iconsOnly = false } = {}) {
+  if (!iconsOnly) await env.APPS_KV.delete(`html:${id}`);
+  await env.APPS_KV.delete(`icon180:${id}`);
+  await env.APPS_KV.delete(`icon512:${id}`);
 }
-async function pruneVersions(env, meta) {
+function planPrune(meta) {
   const retention = Math.max(1, Math.min(100, meta.retention || MAX_VERSIONS));
   const pinnedSet = new Set(meta.pinnedVersions || []);
   const sorted = [...meta.versions].sort((a, b) => a.v - b.v);
   const keepSet = new Set(sorted.filter((v) => v.v === meta.currentVersion || pinnedSet.has(v.v)).map((v) => v.v));
   for (const v of sorted.slice(-retention)) keepSet.add(v.v);
-  for (const old of sorted.filter((v) => !keepSet.has(v.v))) {
-    meta.versions = meta.versions.filter((v) => v.v !== old.v);
-    await env.APPS_KV.delete(`html:${meta.id}:v${old.v}`);
-    if (old.iconVersion === old.v && !meta.versions.some((v) => v.iconVersion === old.v)) {
-      await env.APPS_KV.delete(`icon180:${meta.id}:v${old.v}`);
-      await env.APPS_KV.delete(`icon512:${meta.id}:v${old.v}`);
+  const removed = sorted.filter((v) => !keepSet.has(v.v));
+  meta.versions = meta.versions.filter((v) => keepSet.has(v.v));
+  return removed;
+}
+async function deletePrunedBlobs(env, meta, removed) {
+  for (const old of removed) {
+    await env.APPS_KV.delete(blobKeyFor(meta.id, old));
+    const iconStillUsed = meta.versions.some((v) => v.iconVersion === old.iconVersion && v.iconKey180 === old.iconKey180);
+    if (old.iconVersion && !iconStillUsed) {
+      await env.APPS_KV.delete(iconKeyFor("icon180", meta.id, old));
+      await env.APPS_KV.delete(iconKeyFor("icon512", meta.id, old));
     }
   }
+}
+async function checkQuota(env, principal2, { isNew, addBytes }) {
+  if (principal2.role === "admin" && !principal2.token) return;
+  let count = 0, bytes = 0;
+  for (const name of await listAllKeys(env, "meta:")) {
+    const raw = await env.APPS_KV.get(name);
+    if (!raw) continue;
+    let m;
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (m.deleted || m.owner !== principal2.username) continue;
+    count++;
+    bytes += normalizeMeta(m).versions.reduce((sum, v) => sum + (v.size || 0) + (v.iconBytes || 0), 0);
+  }
+  const fail = (msg) => {
+    const e = new Error(msg);
+    e.code = "QUOTA";
+    throw e;
+  };
+  if (isNew && count >= MAX_PROJECTS_PER_USER)
+    fail(`\u5C08\u6848\u6578\u5DF2\u9054\u4E0A\u9650 ${MAX_PROJECTS_PER_USER} \u500B`);
+  if (bytes + addBytes > MAX_USER_BYTES)
+    fail(`\u5C08\u6848\u7E3D\u91CF\u5C07\u8D85\u904E ${MAX_USER_BYTES / 1048576}MB \u4E0A\u9650\uFF08\u76EE\u524D ${(bytes / 1048576).toFixed(1)}MB\uFF09`);
 }
 async function publishVersion(env, principal2, {
   id,
@@ -394,11 +468,15 @@ async function publishVersion(env, principal2, {
   const iconSha = icons ? await sha256BytesHex(icons.icon180Bytes) : null;
   const iconBytes = icons ? icons.icon180Bytes.length + icons.icon512Bytes.length : 0;
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  await checkQuota(env, principal2, { isNew: !existingMeta, addBytes: fileSize + iconBytes });
   if (!existingMeta) {
+    const keys2 = await writeVersionBlobs(env, id, 1, html, icons);
+    const back2 = await env.APPS_KV.get(keys2.blob);
+    if (!back2 || await sha256Hex(back2) !== sha) throw new Error("STORE_VERIFY");
     const meta2 = {
       id,
       title: title || extractTitle(html, (fileName || "Web App").replace(/\.html?$/i, "")),
-      owner: principal2.legacy ? null : principal2.username,
+      owner: principal2.username,
       size: fileSize,
       sha256: sha,
       icon: !!icons,
@@ -418,25 +496,25 @@ async function publishVersion(env, principal2, {
         note: note || "",
         iconSha,
         iconVersion: icons ? 1 : null,
-        iconBytes
+        iconBytes,
+        ...keys2
       }]
     };
-    await writeVersionBlobs(env, id, 1, html, icons);
-    await mirrorLegacy(env, id, html, icons);
     await saveMeta(env, meta2);
-    const back2 = await env.APPS_KV.get(`html:${id}:v1`);
-    if (!back2 || await sha256Hex(back2) !== sha) throw new Error("STORE_VERIFY");
     await audit(env, principal2.username, "project.create", { id, title: meta2.title });
     return meta2;
   }
   let meta = await ensureMigrated(env, existingMeta);
-  if (expectedRev != null && Number(expectedRev) !== (meta.rev || 1)) {
+  if (expectedRev == null || Number(expectedRev) !== (meta.rev || 1)) {
     const e = new Error("CONFLICT");
     e.code = "CONFLICT";
     throw e;
   }
   const prev = currentVersion(meta);
   const v = Math.max(...meta.versions.map((x) => x.v)) + 1;
+  const keys = await writeVersionBlobs(env, id, v, html, icons);
+  const back = await env.APPS_KV.get(keys.blob);
+  if (!back || await sha256Hex(back) !== sha) throw new Error("STORE_VERIFY");
   const version = {
     v,
     size: fileSize,
@@ -446,11 +524,11 @@ async function publishVersion(env, principal2, {
     note: note || "",
     iconSha: icons ? iconSha : prev ? prev.iconSha : null,
     iconVersion: icons ? v : prev ? prev.iconVersion : null,
-    iconBytes: icons ? iconBytes : 0
+    iconBytes: icons ? iconBytes : 0,
+    blob: keys.blob,
+    iconKey180: icons ? keys.iconKey180 : prev ? prev.iconKey180 || null : null,
+    iconKey512: icons ? keys.iconKey512 : prev ? prev.iconKey512 || null : null
   };
-  await writeVersionBlobs(env, id, v, html, icons);
-  const back = await env.APPS_KV.get(`html:${id}:v${v}`);
-  if (!back || await sha256Hex(back) !== sha) throw new Error("STORE_VERIFY");
   meta.versions.push(version);
   meta.currentVersion = v;
   meta.rev = (meta.rev || 1) + 1;
@@ -460,9 +538,10 @@ async function publishVersion(env, principal2, {
   meta.icon = !!version.iconSha;
   meta.iconSha = version.iconSha;
   if (title) meta.title = title;
-  await pruneVersions(env, meta);
+  const removed = planPrune(meta);
   await saveMeta(env, meta);
-  await mirrorLegacy(env, id, html, icons);
+  await deletePrunedBlobs(env, meta, removed);
+  await clearLegacyMirrors(env, id);
   await audit(env, principal2.username, "project.update", { id, version: v });
   return meta;
 }
@@ -475,7 +554,7 @@ async function rollbackVersion(env, principal2, meta, version, expectedRev) {
   }
   const target = meta.versions.find((v) => v.v === Number(version));
   if (!target) return null;
-  const html = await env.APPS_KV.get(`html:${meta.id}:v${target.v}`);
+  const html = await env.APPS_KV.get(blobKeyFor(meta.id, target));
   if (!html) return null;
   meta.currentVersion = target.v;
   meta.rev = (meta.rev || 1) + 1;
@@ -485,23 +564,20 @@ async function rollbackVersion(env, principal2, meta, version, expectedRev) {
   meta.icon = !!target.iconSha;
   meta.iconSha = target.iconSha;
   await saveMeta(env, meta);
-  await env.APPS_KV.put(`html:${meta.id}`, html);
-  if (target.iconVersion) {
-    for (const kind of ["icon180", "icon512"]) {
-      const buf = await env.APPS_KV.get(`${kind}:${meta.id}:v${target.iconVersion}`, "arrayBuffer");
-      if (buf) await env.APPS_KV.put(`${kind}:${meta.id}`, new Uint8Array(buf));
-    }
-  }
+  await clearLegacyMirrors(env, meta.id);
   await audit(env, principal2.username, "project.rollback", { id: meta.id, version: target.v });
   return meta;
 }
 async function deleteProject(env, principal2, meta) {
   meta = normalizeMeta(meta);
   for (const v of meta.versions) {
-    await env.APPS_KV.delete(`html:${meta.id}:v${v.v}`);
-    await env.APPS_KV.delete(`icon180:${meta.id}:v${v.v}`);
-    await env.APPS_KV.delete(`icon512:${meta.id}:v${v.v}`);
+    await env.APPS_KV.delete(blobKeyFor(meta.id, v));
+    if (v.iconVersion) {
+      await env.APPS_KV.delete(iconKeyFor("icon180", meta.id, v));
+      await env.APPS_KV.delete(iconKeyFor("icon512", meta.id, v));
+    }
   }
+  await env.APPS_KV.delete(`stats:${meta.id}`);
   await env.APPS_KV.delete(`html:${meta.id}`);
   await env.APPS_KV.delete(`icon180:${meta.id}`);
   await env.APPS_KV.delete(`icon512:${meta.id}`);
@@ -513,12 +589,16 @@ async function deleteProject(env, principal2, meta) {
   return meta;
 }
 async function listProjects(env, principal2, appsOrigin2) {
-  const listed = await env.APPS_KV.list({ prefix: "meta:", limit: 1e3 });
   const out = [];
-  for (const key of listed.keys) {
-    const raw = await env.APPS_KV.get(key.name);
+  for (const name of await listAllKeys(env, "meta:")) {
+    const raw = await env.APPS_KV.get(name);
     if (!raw) continue;
-    const meta = JSON.parse(raw);
+    let meta;
+    try {
+      meta = JSON.parse(raw);
+    } catch {
+      continue;
+    }
     if (meta.deleted) continue;
     if (!canAccessProject(principal2, meta)) continue;
     const pm = publicMeta(meta, appsOrigin2);
@@ -537,13 +617,18 @@ async function listProjects(env, principal2, appsOrigin2) {
   return out;
 }
 async function storageStats(env) {
-  const listed = await env.APPS_KV.list({ prefix: "meta:", limit: 1e3 });
   let projects = 0, versions = 0, htmlBytes = 0, iconBytes = 0;
   const byOwner = {};
-  for (const key of listed.keys) {
-    const raw = await env.APPS_KV.get(key.name);
+  for (const name of await listAllKeys(env, "meta:")) {
+    const raw = await env.APPS_KV.get(name);
     if (!raw) continue;
-    const meta = normalizeMeta(JSON.parse(raw));
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    const meta = normalizeMeta(parsed);
     if (meta.deleted) continue;
     projects++;
     let ownerBytes = 0;
@@ -557,24 +642,36 @@ async function storageStats(env) {
     byOwner[owner] = (byOwner[owner] || 0) + ownerBytes;
   }
   let totalOpens = 0;
-  try {
-    const statKeys = await env.APPS_KV.list({ prefix: "stats:", limit: 1e3 });
-    for (const k of statKeys.keys) {
-      const raw = await env.APPS_KV.get(k.name);
-      if (raw) totalOpens += JSON.parse(raw).opens || 0;
+  for (const name of await listAllKeys(env, "stats:")) {
+    const raw = await env.APPS_KV.get(name);
+    if (!raw) continue;
+    try {
+      totalOpens += JSON.parse(raw).opens || 0;
+    } catch {
     }
-  } catch {
   }
+  let backupBytes = 0;
+  for (const name of await listAllKeys(env, "backupmeta:")) {
+    const raw = await env.APPS_KV.get(name);
+    if (!raw) continue;
+    try {
+      backupBytes += JSON.parse(raw).storedBytes || 0;
+    } catch {
+    }
+  }
+  const auditKeys = (await listAllKeys(env, "audit:")).length;
   return {
     projects,
     versions,
     htmlBytes,
     iconBytes,
     totalOpens,
-    totalBytes: htmlBytes + iconBytes,
+    backupBytes,
+    auditKeys,
+    totalBytes: htmlBytes + iconBytes + backupBytes,
     quotaBytes: 1024 * 1024 * 1024,
     byOwner,
-    note: "\u4F30\u7B97\u503C\uFF1A\u4F9D meta \u8A18\u9304\u52A0\u7E3D\uFF0C\u4E0D\u542B KV \u5167\u90E8\u958B\u92B7\u8207\u5176\u4ED6\u7528\u9014 key"
+    note: "\u4F30\u7B97\u503C\uFF1A\u5C08\u6848\u7248\u672C\uFF0B\u5716\u6A19\uFF0B\u5099\u4EFD\u7A7A\u9593\uFF08gzip \u5F8C\uFF09\uFF1B\u4E0D\u542B audit \u5167\u5BB9\u3001session \u8207 KV \u5167\u90E8\u958B\u92B7"
   };
 }
 
@@ -586,6 +683,7 @@ var PAGE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
+<script nonce="__NONCE__">try{var t0=localStorage.getItem("hta-theme");if(t0)document.documentElement.dataset.theme=t0;}catch(e){}<\/script>
 <title>HTML-to-App \u7BA1\u7406</title>
 <style nonce="__NONCE__">
 :root{--bg:#070A12;--line:rgba(255,255,255,.14);--text:#E8EDF7;--muted:#9AA7BF;--accent:#4C8DFF;--danger:#FF6B6B;--ok:#3ECF8E;--warn:#FFB340;
@@ -689,7 +787,16 @@ html[data-theme="light"]{--bg:#EEF2F9;--line:rgba(20,30,60,.14);--text:#14203C;-
 html[data-theme="light"] body{background:radial-gradient(60% 50% at 20% 10%,rgba(76,141,255,.28),transparent),radial-gradient(50% 40% at 85% 90%,rgba(150,90,255,.22),transparent),radial-gradient(40% 40% at 70% 20%,rgba(0,200,180,.18),transparent),#EEF2F9}
 html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(255,255,255,.8);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 12px 32px rgba(30,50,100,.14)}
 html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:rgba(255,255,255,.7);color:var(--text)}
-html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255,255,255,.55)}
+html[data-theme="light"] .tabs,html[data-theme="light"] #fab{background:rgba(255,255,255,.55)}
+html[data-theme="light"] header,html[data-theme="light"] .card.glass{background:rgba(255,255,255,.6);border-color:rgba(255,255,255,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 12px 32px rgba(30,50,100,.16)}
+html[data-theme="light"] .banner{color:#8A5A00;background:rgba(255,179,64,.22)}
+html[data-theme="light"] .skel-line{background:linear-gradient(90deg,rgba(20,40,90,.08),rgba(20,40,90,.2),rgba(20,40,90,.08));background-size:200% 100%}
+html[data-theme="light"] nav.tabs button.active{color:#14203C;background:rgba(255,255,255,.85)}
+html[data-theme="light"] a{color:#1D5FD6}
+html[data-theme="light"] .badge{background:rgba(255,255,255,.55)}
+html[data-theme="light"] button{background:linear-gradient(160deg,rgba(255,255,255,.85),rgba(255,255,255,.5))}
+html[data-theme="light"] .stat{background:rgba(255,255,255,.55)}
+html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 .skel-line{height:16px;border-radius:8px;margin:10px 0;background:linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.22),rgba(255,255,255,.08));background-size:200% 100%;animation:shimmer 1.2s infinite}
 .skel-line.w60{width:60%}.skel-line.w40{width:40%}.skel-line.w80{width:80%}
 @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
@@ -698,10 +805,13 @@ html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255
 .dragging{outline:2px dashed var(--accent);outline-offset:-8px}
 .token-out{word-break:break-all;font-family:ui-monospace,monospace;background:rgba(255,179,64,.15);padding:12px;border-radius:12px}
 @media (prefers-reduced-motion:reduce){.skel-line{animation:none}}
+.notice-card{position:relative;text-align:left}
+.notice-close{position:absolute;top:12px;right:12px;border-radius:50%;width:36px;height:36px;padding:0}
+.notice-body{white-space:pre-wrap;line-height:1.7}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-<header><h1>HTML-to-App</h1><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
+<header><h1>HTML-to-App</h1><span class="badge">v2.3.0</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
 <main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
@@ -725,10 +835,31 @@ function btn(label, cls, onclick) {
   b.type = "button"; b.onclick = onclick; return b;
 }
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { "x-requested-with": "fetch", ...(opts.headers || {}) } });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  let r;
+  try {
+    r = await fetch(path, { ...opts, signal: ctl.signal,
+      headers: { "x-requested-with": "fetch", ...(opts.headers || {}) } });
+  } catch (e) {
+    throw new Error(e && e.name === "AbortError" ? "\u9023\u7DDA\u903E\u6642\uFF0C\u8ACB\u6AA2\u67E5\u7DB2\u8DEF\u5F8C\u91CD\u8A66" : "\u7DB2\u8DEF\u932F\u8AA4\uFF0C\u8ACB\u91CD\u8A66");
+  } finally { clearTimeout(timer); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((data.error && data.error.message) || ("HTTP " + r.status));
+  if (!r.ok) {
+    const err = new Error((data.error && data.error.message) || ("HTTP " + r.status));
+    err.status = r.status;
+    // Session expired mid-use: go back to login instead of a dead UI.
+    if (r.status === 401 && me) { me = null; renderLogin(); }
+    if (r.status === 503 && data.maintenance && me && me.role !== "admin") {
+      maint = data.maintenance; renderMaintenance();
+    }
+    throw err;
+  }
   return data;
+}
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); if (okMsg) alert(okMsg); return true; }
+  catch { alert("\u8907\u88FD\u5931\u6557\uFF0C\u8ACB\u9577\u6309\u9023\u7D50\u624B\u52D5\u8907\u88FD"); return false; }
 }
 const apiJson = (path, method, body) => api(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
 const fmtBytes = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(2) + " MB";
@@ -749,9 +880,11 @@ function initTheme() {
 }
 async function boot() {
   initTheme();
+  app.replaceChildren(skeletonCards());
   const status = await api("/api/bootstrap-status").catch(() => ({}));
   maint = status.maintenance || null;
-  try { me = (await api("/api/me")).principal; }
+  let pendingNotice = null;
+  try { const d = await api("/api/me"); me = d.principal; pendingNotice = d.notice; }
   catch {
     if (maint && maint.active && !status.needsSetup) return renderMaintenance();
     return renderLogin(status);
@@ -770,11 +903,15 @@ async function boot() {
       }));
     document.getElementById("banner").replaceChildren(b);
   }
+  if (pendingNotice) showNotice(pendingNotice);
   document.getElementById("who").textContent = me.username;
   const badge = document.getElementById("role-badge");
-  badge.hidden = false; badge.textContent = me.legacy ? "\u820A\u5BC6\u78BC" : me.role;
+  badge.hidden = false; badge.textContent = me.role;
+  if (me.mustChangePassword) {
+    tabsEl.hidden = true; fab.hidden = true;
+    return renderSettings("\u9996\u6B21\u767B\u5165\u8ACB\u5148\u8B8A\u66F4\u5BC6\u78BC");
+  }
   renderTabs();
-  if (me.mustChangePassword) return renderSettings("\u9996\u6B21\u767B\u5165\u8ACB\u5148\u8B8A\u66F4\u5BC6\u78BC");
   showTab(location.pathname === "/admin" && me.role === "admin" ? "overview" : "projects");
 }
 
@@ -792,8 +929,14 @@ function renderTabs() {
 function showTab(id) {
   currentTab = id;
   for (const b of tabsEl.children) b.className = b.dataset.tab === id ? "active" : "";
-  ({ projects: renderProjects, upload: renderUpload, backups: renderBackups, overview: renderOverview,
-     accounts: renderAccounts, settings: () => renderSettings() })[id]();
+  const r = ({ projects: renderProjects, upload: renderUpload, backups: renderBackups,
+     overview: renderOverview, accounts: renderAccounts,
+     settings: () => renderSettings() })[id]();
+  if (r && r.catch) r.catch((e) => {
+    const card = el("div", "card");
+    card.append(el("p", "err", e.message), btn("\u91CD\u8A66", "small", () => showTab(id)));
+    app.replaceChildren(card);
+  });
   window.scrollTo(0, 0);
 }
 
@@ -804,8 +947,8 @@ async function renderLogin(status) {
   const card = el("div", "card glass login-wrap");
   if (status.needsSetup) {
     card.append(el("h2", "", "\u5EFA\u7ACB\u7B2C\u4E00\u500B\u7BA1\u7406\u54E1\u5E33\u865F"),
-      el("p", "muted", "\u7528\u73FE\u6709\u4E0A\u50B3\u5BC6\u78BC\u9A57\u8B49\u8EAB\u5206\uFF0C\u5EFA\u7ACB\u5F8C\u5373\u4EE5\u5E33\u865F\u5BC6\u78BC\u767B\u5165\u3002\u5E33\u865F\u53EA\u80FD\u7531\u7BA1\u7406\u54E1\u5728\u5F8C\u53F0\u65B0\u589E\uFF0C\u4E0D\u958B\u653E\u8A3B\u518A\u3002"));
-    const legacy = el("input"); legacy.type = "password"; legacy.placeholder = "\u73FE\u6709\u4E0A\u50B3\u5BC6\u78BC"; legacy.autocomplete = "current-password";
+      el("p", "muted", "\u7528\u90E8\u7F72\u6642\u8A2D\u5B9A\u7684\u8A2D\u5B9A\u5BC6\u78BC\u9A57\u8B49\u8EAB\u5206\uFF0C\u5EFA\u7ACB\u5F8C\u5373\u4EE5\u5E33\u865F\u5BC6\u78BC\u767B\u5165\u3002\u5E33\u865F\u53EA\u80FD\u7531\u7BA1\u7406\u54E1\u5728\u5F8C\u53F0\u65B0\u589E\uFF0C\u4E0D\u958B\u653E\u8A3B\u518A\u3002"));
+    const legacy = el("input"); legacy.type = "password"; legacy.placeholder = "\u8A2D\u5B9A\u5BC6\u78BC"; legacy.autocomplete = "current-password";
     const user = el("input"); user.placeholder = "\u7BA1\u7406\u54E1\u5E33\u865F\uFF08\u82F1\u6578/._-\uFF0C2-32 \u5B57\uFF09"; user.autocomplete = "username";
     const pw = el("input"); pw.type = "password"; pw.placeholder = "\u65B0\u5BC6\u78BC\uFF08\u81F3\u5C11 10 \u5B57\uFF09"; pw.autocomplete = "new-password";
     const errBox = el("div", "err");
@@ -826,13 +969,6 @@ async function renderLogin(status) {
     };
     pw.onkeydown = (e) => { if (e.key === "Enter") doLogin(); };
     card.append(user, pw, errBox, btn("\u767B\u5165", "primary", doLogin));
-    if (status.legacyEnabled) {
-      const legacyPw = el("input"); legacyPw.type = "password"; legacyPw.placeholder = "\u820A\u4E0A\u50B3\u5BC6\u78BC\uFF08\u9077\u79FB\u671F\uFF09";
-      card.append(el("h3", "", "\u820A\u5BC6\u78BC\u767B\u5165"), legacyPw, btn("\u4EE5\u820A\u5BC6\u78BC\u767B\u5165", "", async () => {
-        try { await apiJson("/login", "POST", { password: legacyPw.value }); boot(); }
-        catch (e) { errBox.textContent = e.message; }
-      }));
-    }
   }
   app.replaceChildren(card);
 }
@@ -846,29 +982,37 @@ function skeletonCards() {
   }
   return wrap;
 }
+const pullState = { hint: null, reload: null, startY: null, registered: false };
 function attachPullRefresh(hint, reload) {
-  let startY = null;
-  const onStart = (e) => { if (window.scrollY <= 0) startY = e.touches[0].clientY; };
-  const onMove = (e) => {
-    if (startY == null) return;
-    const dy = e.touches[0].clientY - startY;
-    hint.textContent = dy > 70 ? "\u653E\u958B\u91CD\u65B0\u6574\u7406" : "\u2193 \u4E0B\u62C9\u91CD\u65B0\u6574\u7406";
-    hint.style.transform = "translateY(" + Math.min(dy / 3, 30) + "px)";
-  };
-  const onEnd = (e) => {
-    if (startY != null && e.changedTouches[0].clientY - startY > 70) reload();
-    startY = null; hint.style.transform = "";
-  };
-  document.addEventListener("touchstart", onStart, { passive: true });
-  document.addEventListener("touchmove", onMove, { passive: true });
-  document.addEventListener("touchend", onEnd, { once: true });
+  pullState.hint = hint; pullState.reload = reload;
+  if (pullState.registered) return; // register document listeners only once
+  pullState.registered = true;
+  document.addEventListener("touchstart", (e) => {
+    if (window.scrollY <= 0 && pullState.hint && pullState.hint.isConnected)
+      pullState.startY = e.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (pullState.startY == null || !pullState.hint) return;
+    const dy = e.touches[0].clientY - pullState.startY;
+    pullState.hint.textContent = dy > 70 ? "\u653E\u958B\u91CD\u65B0\u6574\u7406" : "\u2193 \u4E0B\u62C9\u91CD\u65B0\u6574\u7406";
+    pullState.hint.style.transform = "translateY(" + Math.min(dy / 3, 30) + "px)";
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (pullState.startY != null &&
+        e.changedTouches[0].clientY - pullState.startY > 70 && pullState.reload)
+      pullState.reload();
+    pullState.startY = null;
+    if (pullState.hint) pullState.hint.style.transform = "";
+  }, { passive: true });
 }
 // ---------- \u5C08\u6848\u6E05\u55AE ----------
+const projView = { q: "", sort: "updated", tag: null };
 async function renderProjects() {
   app.replaceChildren(skeletonCards());
   try { projects = (await api("/api/projects")).projects; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const search = el("input"); search.placeholder = "\u{1F50D} \u641C\u5C0B\u540D\u7A31\u3001\u64C1\u6709\u8005\u6216\u6A19\u7C64";
+  search.value = projView.q;
   const sortSel = el("select");
   for (const [v, t] of [["updated", "\u6700\u8FD1\u66F4\u65B0"], ["title", "\u540D\u7A31"], ["size", "\u5927\u5C0F"], ["created", "\u5EFA\u7ACB\u6642\u9593"]]) {
     const o = el("option", "", "\u6392\u5E8F\uFF1A" + t); o.value = v; sortSel.append(o);
@@ -876,12 +1020,13 @@ async function renderProjects() {
   const list = el("div");
   const chipRow = el("div", "chip-row");
   const allTags = [...new Set(projects.flatMap((p) => p.tags || []))];
-  let activeTag = null;
+  let activeTag = projView.tag;
+  sortSel.value = projView.sort;
   const resultInfo = el("p", "muted");
   const drawChips = () => {
     chipRow.replaceChildren(...allTags.map((t) => {
       const c = btn(t, "small chip" + (activeTag === t ? " chip-on" : ""), () => {
-        activeTag = activeTag === t ? null : t; drawChips(); draw();
+        activeTag = activeTag === t ? null : t; projView.tag = activeTag; drawChips(); draw();
       });
       return c;
     }));
@@ -906,9 +1051,16 @@ async function renderProjects() {
       : [el("div", "card", (q || activeTag) ? "\u6C92\u6709\u7B26\u5408\u7684\u5C08\u6848\uFF0C\u63DB\u500B\u95DC\u9375\u5B57\u6216\u6E05\u9664\u7BE9\u9078\u3002" : "\u5C1A\u7121\u5C08\u6848\uFF0C\u9EDE\u53F3\u4E0B \uFF0B \u4E0A\u50B3\u7B2C\u4E00\u500B HTML\u3002")]));
   };
   const clearBtn = btn("\u6E05\u9664\u641C\u5C0B", "small", () => {
-    search.value = ""; activeTag = null; drawChips(); draw(); search.focus();
+    search.value = ""; activeTag = null;
+    projView.q = ""; projView.tag = null;
+    drawChips(); draw(); search.focus();
   });
-  search.oninput = draw; sortSel.onchange = draw;
+  let searchTimer = null;
+  search.oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { projView.q = search.value; draw(); }, 200);
+  };
+  sortSel.onchange = () => { projView.sort = sortSel.value; draw(); };
   drawChips();
   const soon = projects.filter((p) => p.expiresAt && !p.expired
     && Date.parse(p.expiresAt) - Date.now() < 7 * 86400000);
@@ -937,10 +1089,12 @@ function projectCard(p) {
   for (const t of p.tags || []) titleRow.append(el("span", "badge tag", t));
   grow.append(titleRow, el("div", "muted",
     "v" + p.currentVersion + " \xB7 " + fmtBytes(p.size) + " \xB7 " + (p.owner || "\u820A\u5C08\u6848") + " \xB7 " + fmtTime(p.updatedAt)
-    + " \xB7 \u958B\u555F " + (p.opens || 0) + " \u6B21"));
+    + " \xB7 \u7D04\u958B\u555F " + (p.opens || 0) + " \u6B21"));
   const actions = el("div", "actions");
   const open = btn("\u958B\u555F", "small", () => window.open(p.url, "_blank"));
-  const copy = btn("\u8907\u88FD\u9023\u7D50", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "\u5DF2\u8907\u88FD"; });
+  const copy = btn("\u8907\u88FD\u9023\u7D50", "small", async () => {
+    if (await copyText(p.url)) copy.textContent = "\u5DF2\u8907\u88FD";
+  });
   const detail = btn("\u7248\u672C", "small", () => renderDetail(p));
   const dl = btn("\u4E0B\u8F09 HTML", "small", () => { location.href = "/api/projects/" + p.id + "/download"; });
   const qrBtn = btn("QR Code", "small", () => showQr(p));
@@ -983,7 +1137,8 @@ async function renderDetail(p) {
       const includeVersions = confirm("\u5099\u4EFD\u300C" + proj.title + "\u300D\u5230\u500B\u4EBA\u5099\u4EFD\u7A7A\u9593\uFF0810MB \u914D\u984D\uFF09\uFF1F\\n\u6309\u78BA\u5B9A = \u542B\u5168\u90E8\u7248\u672C\uFF1B\u6309\u53D6\u6D88 = \u53EA\u5099\u76EE\u524D\u7248\u672C\u3002");
       try {
         const d = await apiJson("/api/backups", "POST", { projectId: proj.id, includeVersions });
-        alert("\u5099\u4EFD\u5B8C\u6210\uFF0C\u7528\u91CF " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes));
+        alert("\u5099\u4EFD\u5B8C\u6210\uFF0C\u7528\u91CF " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes) +
+          (d.warnings && d.warnings.length ? "\\n\u8B66\u544A\uFF1A" + d.warnings.join("\uFF1B") : ""));
       } catch (e) { errBox.textContent = e.message; }
     }),
     btn("\u522A\u9664\u5C08\u6848", "small danger", async () => {
@@ -1010,11 +1165,12 @@ async function renderDetail(p) {
   const tagInput = el("input"); tagInput.value = (proj.tags || []).join(", ");
   tagInput.placeholder = "\u6A19\u7C64\uFF0C\u9017\u865F\u5206\u9694\uFF08\u6700\u591A 10 \u500B\uFF09";
   const retInput = el("input"); retInput.type = "number";
-  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 3;
+  retInput.min = "1"; retInput.max = me.role === "admin" ? "100" : "10";
+  retInput.value = proj.retention || 3;
   settings.append(
     el("label", "", "\u9023\u7D50\u5230\u671F\u6642\u9593\uFF08\u7559\u7A7A = \u6C38\u4E0D\u5230\u671F\uFF1B\u5230\u671F\u5F8C\u5167\u5BB9\u56DE 410\uFF09"), expInput,
     el("label", "", "\u6A19\u7C64"), tagInput,
-    el("label", "", "\u4FDD\u7559\u7248\u672C\u6578\uFF081\u2013100\uFF0C\u91D8\u9078\u8207\u76EE\u524D\u7248\u672C\u6C38\u9060\u4FDD\u7559\uFF09"), retInput,
+    el("label", "", "\u4FDD\u7559\u7248\u672C\u6578\uFF08\u4E00\u822C\u5E33\u865F 1\u201310\uFF0C\u7BA1\u7406\u54E1 1\u2013100\uFF1B\u91D8\u9078\u8A08\u5165\u984D\u5EA6\uFF09"), retInput,
     btn("\u5132\u5B58\u8A2D\u5B9A", "primary", async () => {
       try {
         await apiJson("/api/projects/" + proj.id, "PATCH", {
@@ -1032,7 +1188,8 @@ async function renderDetail(p) {
     row.append(el("div", "", "v" + v.v + (v.current ? "\uFF08\u76EE\u524D\u7248\u672C\uFF09" : "") + (v.pinned ? " \u{1F4CC}" : "") + (v.note ? " \xB7 " + v.note : "")),
       el("div", "muted", fmtTime(v.createdAt) + " \xB7 " + fmtBytes(v.size) + " \xB7 " + (v.by || "-") + " \xB7 sha " + (v.sha256 || "").slice(0, 8)));
     row.append(btn(v.pinned ? "\u53D6\u6D88\u91D8\u9078" : "\u91D8\u9078\u6B64\u7248", "small", async () => {
-      try { await apiJson("/api/projects/" + proj.id + "/pin-version", "POST", { version: v.v, pinned: !v.pinned }); renderDetail(proj); }
+      try { await apiJson("/api/projects/" + proj.id + "/pin-version", "POST",
+        { version: v.v, pinned: !v.pinned, expectedRev: proj.rev }); renderDetail(proj); }
       catch (e) { errBox.textContent = e.message; }
     }));
     if (!v.current) row.append(btn("\u56DE\u6EFE\u5230\u6B64\u7248", "small", async () => {
@@ -1048,7 +1205,8 @@ async function renderDetail(p) {
 
 // ---------- \u4E0A\u50B3 ----------
 async function renderUpload(target) {
-  if (!projects.length) projects = (await api("/api/projects").catch(() => ({ projects: [] }))).projects;
+  app.replaceChildren(skeletonCards());
+  projects = (await api("/api/projects").catch(() => ({ projects: [] }))).projects;
   const card = el("div", "card");
   card.append(el("h2", "", target ? "\u66F4\u65B0\u300C" + target.title + "\u300D" : "\u4E0A\u50B3 HTML"));
   const select = el("select");
@@ -1072,7 +1230,12 @@ async function renderUpload(target) {
   async function normalizeIcon(f, bgColor) {
     const bmp = await createImageBitmap(f).catch(() => null);
     let img = bmp;
-    if (!img) img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(f); });
+    if (!img) img = await new Promise((res, rej) => {
+      const i = new Image(); const u = URL.createObjectURL(f);
+      i.onload = () => { URL.revokeObjectURL(u); res(i); };
+      i.onerror = (e) => { URL.revokeObjectURL(u); rej(e); };
+      i.src = u;
+    });
     const side = Math.min(img.width, img.height), sx = (img.width - side) / 2, sy = (img.height - side) / 2;
     const make = (size) => new Promise((r) => {
       const c = document.createElement("canvas"); c.width = c.height = size;
@@ -1082,12 +1245,15 @@ async function renderUpload(target) {
     });
     return { icon180: await make(180), icon512: await make(512) };
   }
+  let prevUrl = null;
   const refreshIcon = async () => {
     const f = icon.files[0];
     if (!f) { iconBlobs = null; prev.hidden = true; return; }
     try {
       iconBlobs = await normalizeIcon(f, bg.value);
-      prev.src = URL.createObjectURL(iconBlobs.icon180); prev.hidden = false;
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
+      prevUrl = URL.createObjectURL(iconBlobs.icon180);
+      prev.src = prevUrl; prev.hidden = false;
     } catch { iconBlobs = null; prev.hidden = true; errBox.textContent = "\u5716\u6A19\u8B80\u53D6\u5931\u6557\uFF0C\u8ACB\u6539\u9078 JPG/PNG"; }
   };
   icon.onchange = refreshIcon; bg.onchange = refreshIcon;
@@ -1132,10 +1298,14 @@ async function renderUpload(target) {
   const preview = el("iframe", "preview");
   preview.setAttribute("sandbox", "allow-scripts");
   preview.hidden = true;
+  let previewTimer = null;
   const refreshPreview = () => {
-    const code = paste.value.trim();
-    preview.hidden = !code;
-    if (code) preview.srcdoc = paste.value;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      const code = paste.value.trim();
+      preview.hidden = !code;
+      if (code) preview.srcdoc = paste.value;
+    }, 300);
   };
   paste.oninput = refreshPreview;
   card.ondragover = (e) => { e.preventDefault(); card.classList.add("dragging"); };
@@ -1143,7 +1313,10 @@ async function renderUpload(target) {
   card.ondrop = async (e) => {
     e.preventDefault(); card.classList.remove("dragging");
     const f = e.dataTransfer.files[0];
-    if (f) { paste.value = await f.text(); refreshPreview(); }
+    if (!f) return;
+    if (!/.html?$/i.test(f.name)) { errBox.textContent = "\u62D6\u653E\u53EA\u63A5\u53D7 .html / .htm \u6A94\u6848"; return; }
+    if (f.size > 10 * 1024 * 1024) { errBox.textContent = "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650"; return; }
+    paste.value = await f.text(); refreshPreview();
   };
   card.append(el("label", "", "\u76EE\u6A19"), select, tplRow,
     el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 10MB\uFF09"), file,
@@ -1168,7 +1341,7 @@ async function renderOverview() {
   const gauge = el("div", "gauge"); const fill = el("div"); fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
   const grid = el("div", "stat-grid");
   for (const [label, value] of [["\u5C08\u6848", s.projects], ["\u7248\u672C\u7E3D\u6578", s.versions],
-      ["HTML \u7E3D\u91CF", fmtBytes(s.htmlBytes)], ["\u5716\u6A19\u7E3D\u91CF", fmtBytes(s.iconBytes)], ["\u7E3D\u958B\u555F\u6B21\u6578", s.totalOpens || 0]]) {
+      ["HTML \u7E3D\u91CF", fmtBytes(s.htmlBytes)], ["\u5716\u6A19\u7E3D\u91CF", fmtBytes(s.iconBytes)], ["\u7E3D\u958B\u555F\u6B21\u6578\uFF08\u7D04\uFF09", s.totalOpens || 0]]) {
     const st = el("div", "stat"); st.append(el("b", "", String(value)), el("span", "muted", label)); grid.append(st);
   }
   card.append(el("h2", "", "\u5132\u5B58\u7A7A\u9593"), gauge,
@@ -1188,7 +1361,7 @@ async function renderOverview() {
       + (auditBody.hidden ? "\u25B8 \u9EDE\u64CA\u5C55\u958B" : "\u25BE \u9EDE\u64CA\u6536\u5408");
   });
   auditCard.append(auditToggle, auditBody);
-  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), auditCard);
+  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
 }
 
 // ---------- \u5E33\u865F\u7BA1\u7406 ----------
@@ -1267,8 +1440,8 @@ async function tokenCard() {
       + (t.expiresAt ? " \xB7 \u5230\u671F " + fmtTime(t.expiresAt) : " \xB7 \u6C38\u4E0D\u5230\u671F")));
     if (!t.revoked) row.append(btn("\u64A4\u92B7", "small danger", async () => {
       if (!confirm("\u64A4\u92B7 token\u300C" + t.name + "\u300D\uFF1F")) return;
-      await api("/api/admin/tokens/" + t.id, { method: "DELETE" });
-      showTab("accounts");
+      try { await api("/api/admin/tokens/" + t.id, { method: "DELETE" }); showTab("accounts"); }
+      catch (e) { alert(e.message); }
     }));
     card.append(row);
   }
@@ -1276,7 +1449,7 @@ async function tokenCard() {
   const ownerI = el("input"); ownerI.placeholder = "\u7D81\u5B9A\u5E33\u865F\uFF08\u5982 Agent\uFF09";
   const scopeBoxes = ["projects:read", "projects:write", "projects:rollback"].map((sc) => {
     const label = el("label", "row");
-    const box = el("input"); box.type = "checkbox"; box.checked = true; box.value = sc;
+    const box = el("input"); box.type = "checkbox"; box.checked = sc !== "projects:rollback"; box.value = sc;
     label.append(box, el("span", "", sc));
     return { label, box };
   });
@@ -1301,16 +1474,17 @@ async function tokenCard() {
 function renderSettings(notice) {
   const card = el("div", "card");
   card.append(el("h2", "", "\u8A2D\u5B9A"),
-    el("p", "muted", "\u5E33\u865F " + me.username + " \xB7 \u89D2\u8272 " + me.role + (me.legacy ? "\uFF08\u820A\u5BC6\u78BC\u767B\u5165\uFF0C\u8ACB\u5118\u5FEB\u5EFA\u7ACB\u7BA1\u7406\u54E1\u5E33\u865F\uFF09" : "")));
+    el("p", "muted", "\u5E33\u865F " + me.username + " \xB7 \u89D2\u8272 " + me.role));
   const errBox = el("div", "err"); const okBox = el("div", "ok");
   if (notice) card.append(el("p", "err", notice));
-  if (!me.legacy) {
+  {
     const cur = el("input"); cur.type = "password"; cur.placeholder = "\u76EE\u524D\u5BC6\u78BC"; cur.autocomplete = "current-password";
     const next = el("input"); next.type = "password"; next.placeholder = "\u65B0\u5BC6\u78BC\uFF08\u81F3\u5C11 10 \u5B57\uFF09"; next.autocomplete = "new-password";
     card.append(el("h3", "", "\u8B8A\u66F4\u5BC6\u78BC"), cur, next,
       btn("\u8B8A\u66F4\u5BC6\u78BC", "primary", async () => {
         try {
           await apiJson("/api/change-password", "POST", { current: cur.value, next: next.value });
+          if (me.mustChangePassword) { location.reload(); return; }
           okBox.textContent = "\u5BC6\u78BC\u5DF2\u8B8A\u66F4\uFF0C\u5176\u4ED6\u88DD\u7F6E\u767B\u5165\u5DF2\u5931\u6548";
           me.mustChangePassword = false;
         } catch (e) { errBox.textContent = e.message; }
@@ -1332,21 +1506,45 @@ function renderSettings(notice) {
 
 
 
-// ---------- \u9577\u6309\u9078\u55AE ----------
+// ---------- Overlay / \u9577\u6309\u9078\u55AE ----------
+let suppressClickUntil = 0;
+document.addEventListener("click", (e) => {
+  if (Date.now() < suppressClickUntil) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+function registerOverlay(overlay) {
+  const onKey = (e) => {
+    if (e.key === "Escape") { overlay.remove(); document.removeEventListener("keydown", onKey); }
+  };
+  document.addEventListener("keydown", onKey);
+  const obs = new MutationObserver(() => {
+    if (!overlay.isConnected) { document.removeEventListener("keydown", onKey); obs.disconnect(); }
+  });
+  obs.observe(document.body, { childList: true });
+  return overlay;
+}
 function attachLongPress(node, p) {
   let timer = null, startX = 0, startY = 0;
   const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } node.classList.remove("pressing"); };
   node.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button,input,a,select,textarea")) return;
     startX = e.clientX; startY = e.clientY;
     node.classList.add("pressing");
-    timer = setTimeout(() => { cancel(); showActionSheet(p); }, 500);
+    timer = setTimeout(() => {
+      cancel();
+      suppressClickUntil = Date.now() + 400; // swallow the release click
+      showActionSheet(p);
+    }, 500);
   });
   node.addEventListener("pointermove", (e) => {
     if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) cancel();
   });
   node.addEventListener("pointerup", cancel);
   node.addEventListener("pointercancel", cancel);
-  node.addEventListener("contextmenu", (e) => e.preventDefault());
+  node.addEventListener("contextmenu", (e) => {
+    if (e.target.closest("input,textarea")) return; // keep text editing menu
+    if (String(window.getSelection() || "")) return; // keep copy selection
+    e.preventDefault();
+  });
 }
 function showActionSheet(p) {
   const overlay = el("div", "qr-overlay sheet-overlay");
@@ -1357,7 +1555,7 @@ function showActionSheet(p) {
   });
   sheet.append(
     item("\u958B\u555F\u5C08\u6848", () => window.open(p.url, "_blank")),
-    item("\u8907\u88FD\u9023\u7D50", async () => { await navigator.clipboard.writeText(p.url); }),
+    item("\u8907\u88FD\u9023\u7D50", async () => { await copyText(p.url, "\u9023\u7D50\u5DF2\u8907\u88FD"); }),
     item("QR Code", () => showQr(p)),
     item("\u4E0B\u8F09 HTML", () => { location.href = "/api/projects/" + p.id + "/download"; }),
     item("\u52A0\u5165\u4E3B\u756B\u9762", () => showHomeGuide(p)),
@@ -1374,7 +1572,7 @@ function showActionSheet(p) {
     btn("\u53D6\u6D88", "sheet-item", () => overlay.remove()));
   overlay.append(sheet);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-  document.body.append(overlay);
+  document.body.append(registerOverlay(overlay));
 }
 
 // ---------- \u52A0\u5165\u4E3B\u756B\u9762\u5F15\u5C0E ----------
@@ -1399,7 +1597,7 @@ function showHomeGuide(p) {
   card.append(row);
   overlay.append(card);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-  document.body.append(overlay);
+  document.body.append(registerOverlay(overlay));
 }
 
 // ---------- QR Code \u5206\u4EAB ----------
@@ -1429,7 +1627,7 @@ function showQr(p) {
       }),
       btn("\u5206\u4EAB\u9023\u7D50", "small", async () => {
         if (navigator.share) { try { await navigator.share({ title: p.title, url: p.url }); } catch {} }
-        else { await navigator.clipboard.writeText(p.url); alert("\u9023\u7D50\u5DF2\u8907\u88FD"); }
+        else await copyText(p.url, "\u9023\u7D50\u5DF2\u8907\u88FD");
       }),
       btn("\u95DC\u9589", "small", () => overlay.remove()));
     card.append(row);
@@ -1439,7 +1637,7 @@ function showQr(p) {
   }
   overlay.append(card);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-  document.body.append(overlay);
+  document.body.append(registerOverlay(overlay));
 }
 
 // ---------- \u5099\u4EFD\u7A7A\u9593 ----------
@@ -1477,7 +1675,9 @@ async function renderBackups() {
       btn("\u8986\u84CB\u539F\u9023\u7D50", "small", async () => {
         if (!confirm("\u628A\u5099\u4EFD\u5167\u5BB9\u4F5C\u70BA\u65B0\u7248\u672C\u8986\u84CB\u539F\u5C08\u6848\u540C\u9023\u7D50\uFF1F\u7248\u672C\u6B77\u53F2\u4FDD\u7559\uFF0C\u53EF\u518D\u56DE\u6EFE\u3002")) return;
         try {
-          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST", { mode: "overwrite" });
+          const cur = (await api("/api/projects/" + b.projectId)).project;
+          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST",
+            { mode: "overwrite", expectedRev: cur.rev });
           alert("\u5DF2\u8986\u84CB\uFF0C\u76EE\u524D v" + r.project.currentVersion + "\uFF1A" + r.project.url);
         } catch (e) { errBox.textContent = e.message; }
       }),
@@ -1518,8 +1718,27 @@ async function systemBackupCard() {
         " keys \xB7 " + fmtBytes(d.last.bytes) + " \xB7 commit " + String(d.last.commit || "").slice(0, 8)
       : "\u5C1A\u672A\u5099\u4EFD\u5230\u79C1\u4EBA GitHub repo\u3002\u8DDF Agent \u8AAA\u300C\u5099\u4EFD\u5230 GitHub\u300D\u5373\u53EF\u57F7\u884C\u52A0\u5BC6\u5099\u4EFD\u3002"));
   } catch (e) { card.append(el("p", "err", e.message)); }
-  card.append(btn("\u4E0B\u8F09\u5168\u91CF\u5099\u4EFD JSON\uFF08\u672A\u52A0\u5BC6\uFF0C\u59A5\u5584\u4FDD\u7BA1\uFF09", "small",
-    () => { location.href = "/api/admin/system-backup/export"; }));
+  card.append(btn("\u4E0B\u8F09\u5168\u91CF\u5099\u4EFD JSON\uFF08\u672A\u52A0\u5BC6\uFF0C\u59A5\u5584\u4FDD\u7BA1\uFF09", "small", async () => {
+    const password = prompt("\u532F\u51FA\u5168\u7CFB\u7D71\u5099\u4EFD\u9700\u91CD\u65B0\u8F38\u5165\u7BA1\u7406\u54E1\u5BC6\u78BC\uFF1A");
+    if (!password) return;
+    try {
+      const r = await fetch("/api/admin/system-backup/export", {
+        method: "POST",
+        headers: { "x-requested-with": "fetch", "content-type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error((d.error && d.error.message) || ("HTTP " + r.status));
+      }
+      const blob = await r.blob();
+      const a = el("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "html-to-app-backup.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) { alert(e.message); }
+  }));
   return card;
 }
 
@@ -1533,11 +1752,61 @@ function renderMaintenance() {
     el("p", "muted", maint && maint.contentMaintenance
       ? "\u5F71\u97FF\u7BC4\u570D\uFF1A\u5F8C\u53F0\u8207\u5DF2\u767C\u5E03 App \u66AB\u6642\u7121\u6CD5\u958B\u555F" : "\u5F71\u97FF\u7BC4\u570D\uFF1A\u5F8C\u53F0\u66AB\u6642\u7121\u6CD5\u4F7F\u7528\uFF0C\u5DF2\u767C\u5E03 App \u4E0D\u53D7\u5F71\u97FF"),
     el("p", "muted", "\u6B64\u9801\u6703\u81EA\u52D5\u91CD\u8A66\u2026"));
-  const retry = btn("\u7ACB\u5373\u91CD\u8A66", "primary", () => location.reload());
-  const adminLogin = btn("\u7BA1\u7406\u54E1\u767B\u5165", "small", () => renderLogin());
+  const timer = setTimeout(() => location.reload(), 30000);
+  const retry = btn("\u7ACB\u5373\u91CD\u8A66", "primary", () => { clearTimeout(timer); location.reload(); });
+  const adminLogin = btn("\u7BA1\u7406\u54E1\u767B\u5165", "small", () => { clearTimeout(timer); renderLogin(); });
   card.append(retry, el("p", ""), adminLogin);
   app.replaceChildren(card);
-  setTimeout(() => location.reload(), 30000);
+}
+
+
+function showNotice(notice) {
+  const overlay = el("div", "qr-overlay");
+  const card = el("div", "card glass qr-card notice-card");
+  const close = btn("\u2715", "small notice-close", async () => {
+    overlay.remove();
+    try { await apiJson("/api/notice/seen", "POST", { version: notice.version }); } catch {}
+  });
+  card.append(close, el("h2", "", "\u{1F4E2} " + notice.title),
+    el("p", "notice-body", notice.body),
+    btn("\u77E5\u9053\u4E86", "primary", () => close.click()));
+  overlay.append(card);
+  document.body.append(overlay);
+}
+async function noticeCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "\u767B\u5165\u901A\u77E5"));
+  let cfg = null;
+  try { cfg = (await api("/api/admin/notice")).notice; } catch (e) {
+    card.append(el("p", "err", e.message)); return card;
+  }
+  const enabled = el("input"); enabled.type = "checkbox"; enabled.checked = !!(cfg && cfg.enabled);
+  const enLabel = el("label", "row"); enLabel.append(enabled, el("span", "", "\u555F\u7528\u767B\u5165\u901A\u77E5\u5F48\u7A97"));
+  const title = el("input"); title.placeholder = "\u901A\u77E5\u6A19\u984C"; title.value = cfg ? cfg.title : "";
+  const body = el("textarea"); body.rows = 4; body.placeholder = "\u901A\u77E5\u5167\u5BB9";
+  body.value = cfg ? cfg.body : "";
+  const starts = el("input"); starts.type = "datetime-local";
+  if (cfg && cfg.startsAt) {
+    const d = new Date(cfg.startsAt);
+    starts.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+  const msg = el("p", "muted");
+  card.append(enLabel, el("label", "", "\u6A19\u984C"), title,
+    el("label", "", "\u5167\u5BB9"), body,
+    el("label", "", "\u751F\u6548\u6642\u9593\uFF08\u9078\u586B\uFF0C\u7559\u7A7A\u7ACB\u5373\u751F\u6548\uFF09"), starts,
+    btn("\u5132\u5B58\u901A\u77E5", "primary", async () => {
+      try {
+        await apiJson("/api/admin/notice", "PUT", {
+          enabled: enabled.checked, title: title.value, body: body.value,
+          startsAt: starts.value ? new Date(starts.value).toISOString() : null,
+        });
+        msg.textContent = "\u5DF2\u5132\u5B58\uFF0C\u4F7F\u7528\u8005\u4E0B\u6B21\u767B\u5165\u5C07\u770B\u5230\u5F48\u7A97\uFF08\u5DF2\u8B80\u8005\u56E0\u7248\u672C\u66F4\u65B0\u6703\u518D\u770B\u5230\uFF09\u3002";
+      } catch (e) { msg.textContent = e.message; }
+    }),
+    btn("\u9810\u89BD", "small", () => showNotice({ title: title.value || "\uFF08\u6A19\u984C\uFF09",
+      body: body.value || "\uFF08\u5167\u5BB9\uFF09", version: "preview" })),
+    msg);
+  return card;
 }
 
 async function maintenanceCard() {
@@ -1648,14 +1917,17 @@ async function sha256Hex2(bytes) {
 }
 async function backupQuota(env, username) {
   const u = await getUser(env, username);
-  return u && u.backupQuotaBytes || DEFAULT_BACKUP_QUOTA;
+  return (u && u.backupQuotaBytes) ?? DEFAULT_BACKUP_QUOTA;
 }
 async function listBackups(env, username) {
-  const listed = await env.APPS_KV.list({ prefix: `backupmeta:${username}:`, limit: 1e3 });
   const metas = [];
-  for (const k of listed.keys) {
-    const raw = await env.APPS_KV.get(k.name);
-    if (raw) metas.push(JSON.parse(raw));
+  for (const name of await listAllKeys(env, `backupmeta:${username}:`)) {
+    const raw = await env.APPS_KV.get(name);
+    if (!raw) continue;
+    try {
+      metas.push(JSON.parse(raw));
+    } catch {
+    }
   }
   metas.sort((a, b) => a.createdAt < b.createdAt ? 1 : -1);
   return metas;
@@ -1674,15 +1946,17 @@ async function createBackup(env, principal2, { projectId, note, includeVersions 
   if (!meta || meta.deleted) return { error: ["VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404] };
   const migrated = await ensureMigrated(env, meta);
   const m = normalizeMeta(migrated);
-  const readHtml = (v) => env.APPS_KV.get(`html:${projectId}:v${v}`);
-  const html = await readHtml(m.currentVersion);
-  if (!html) return { error: ["STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528", 503] };
+  const warnings = [];
+  const readHtml = (ver) => env.APPS_KV.get(blobKeyFor(projectId, ver));
   const cur = m.versions.find((v) => v.v === m.currentVersion);
+  const html = await readHtml(cur);
+  if (!html) return { error: ["STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528", 503] };
   let icons = null;
   if (cur && cur.iconVersion) {
-    const i180 = await env.APPS_KV.get(`icon180:${projectId}:v${cur.iconVersion}`, "arrayBuffer");
-    const i512 = await env.APPS_KV.get(`icon512:${projectId}:v${cur.iconVersion}`, "arrayBuffer");
+    const i180 = await env.APPS_KV.get(iconKeyFor("icon180", projectId, cur), "arrayBuffer");
+    const i512 = await env.APPS_KV.get(iconKeyFor("icon512", projectId, cur), "arrayBuffer");
     if (i180 && i512) icons = { icon180: b64encode(new Uint8Array(i180)), icon512: b64encode(new Uint8Array(i512)) };
+    else warnings.push("\u5716\u6A19\u907A\u5931\uFF0C\u5099\u4EFD\u4E0D\u542B\u5716\u6A19");
   }
   const payload = {
     title: m.title,
@@ -1695,8 +1969,9 @@ async function createBackup(env, principal2, { projectId, note, includeVersions 
   if (includeVersions) {
     payload.versions = [];
     for (const v of m.versions) {
-      const vh = v.v === m.currentVersion ? html : await readHtml(v.v);
+      const vh = v.v === m.currentVersion ? html : await readHtml(v);
       if (vh) payload.versions.push({ v: v.v, html: vh, note: v.note || "", createdAt: v.createdAt });
+      else warnings.push(`\u7248\u672C v${v.v} \u5167\u5BB9\u907A\u5931\uFF0C\u672A\u7D0D\u5165\u5099\u4EFD`);
     }
   }
   const raw = new TextEncoder().encode(JSON.stringify(payload));
@@ -1727,7 +2002,8 @@ async function createBackup(env, principal2, { projectId, note, includeVersions 
     rawBytes: raw.length,
     storedBytes: gz.length,
     sha256: await sha256Hex2(raw),
-    hasIcon: !!icons
+    hasIcon: !!icons,
+    warnings
   };
   await env.APPS_KV.put(`backup:${principal2.username}:${id}`, gz);
   await env.APPS_KV.put(`backupmeta:${principal2.username}:${id}`, JSON.stringify(bmeta));
@@ -1738,11 +2014,16 @@ async function createBackup(env, principal2, { projectId, note, includeVersions 
     "backup.create",
     { id, projectId, storedBytes: gz.length }
   );
-  return { backup: bmeta, usedBytes: used + gz.length, quotaBytes: quota };
+  return { backup: bmeta, usedBytes: used + gz.length, quotaBytes: quota, warnings };
 }
 async function getBackupMeta(env, username, id) {
   const raw = await env.APPS_KV.get(`backupmeta:${username}:${id}`);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 async function readBackupPayload(env, username, id) {
   const bmeta = await getBackupMeta(env, username, id);
@@ -1754,43 +2035,82 @@ async function readBackupPayload(env, username, id) {
   return { bmeta, payload: JSON.parse(new TextDecoder().decode(raw)) };
 }
 async function restoreBackup(env, principal2, id, { mode, expectedRev }) {
-  const { bmeta, payload } = await readBackupPayload(env, principal2.username, id);
-  const icons = payload.icons ? {
-    icon180Bytes: b64decode(payload.icons.icon180),
-    icon512Bytes: b64decode(payload.icons.icon512)
-  } : null;
-  const htmlBytes = new TextEncoder().encode(payload.html).length;
+  const got = await readBackupPayload(env, principal2.username, id);
+  if (!got) return { error: ["VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404] };
+  const { bmeta, payload } = got;
+  let icons = null;
+  if (payload.icons) {
+    const icon180Bytes = b64decode(payload.icons.icon180);
+    const icon512Bytes = b64decode(payload.icons.icon512);
+    if (validatePngIcon(icon180Bytes, 180) && validatePngIcon(icon512Bytes, 512))
+      icons = { icon180Bytes, icon512Bytes };
+  }
+  const versions = Array.isArray(payload.versions) && payload.versions.length ? [...payload.versions].sort((a, b) => a.v - b.v) : [{ v: bmeta.version, html: payload.html, note: "" }];
+  const bytesOf = (h) => new TextEncoder().encode(h).length;
   if (mode === "overwrite") {
     const existing = await getMeta(env, payload.projectId);
     if (!existing || existing.deleted)
       return { error: ["VALIDATE", "\u539F\u5C08\u6848\u5DF2\u4E0D\u5B58\u5728\uFF0C\u53EA\u80FD\u9084\u539F\u6210\u65B0\u5C08\u6848", 404] };
     if (principal2.role !== "admin" && existing.owner !== principal2.username)
       return { error: ["FORBIDDEN", "\u7121\u6B0A\u8986\u84CB\u6B64\u5C08\u6848", 403] };
-    const meta2 = await publishVersion(env, principal2, {
-      id: existing.id,
-      existingMeta: existing,
-      html: payload.html,
-      fileSize: htmlBytes,
-      fileName: "backup.html",
-      title: payload.title,
-      note: `\u9084\u539F\u5099\u4EFD v${bmeta.version}`,
-      icons,
-      expectedRev
-    });
+    if (expectedRev == null || Number(expectedRev) !== (existing.rev || 1))
+      return { error: ["CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406", 409] };
+    let meta2 = await ensureMigrated(env, existing);
+    if ((meta2.retention || 3) < versions.length) {
+      meta2.retention = Math.min(100, versions.length);
+      await saveMeta(env, meta2);
+    }
+    const mapped2 = /* @__PURE__ */ new Map();
+    for (const ver of versions) {
+      meta2 = await publishVersion(env, principal2, {
+        id: meta2.id,
+        existingMeta: meta2,
+        html: ver.html,
+        fileSize: bytesOf(ver.html),
+        fileName: "backup.html",
+        title: payload.title,
+        note: `\u9084\u539F\u5099\u4EFD v${ver.v}`,
+        icons: ver.v === bmeta.version ? icons : null,
+        expectedRev: meta2.rev
+      });
+      mapped2.set(ver.v, meta2.currentVersion);
+    }
+    const targetNew2 = mapped2.get(bmeta.version);
+    if (targetNew2 && meta2.currentVersion !== targetNew2)
+      meta2 = await rollbackVersion(env, principal2, meta2, targetNew2, meta2.rev);
+    if (meta2.expiresAt || meta2.disabled) {
+      meta2.expiresAt = null;
+      meta2.disabled = false;
+      meta2.rev = (meta2.rev || 1) + 1;
+      await saveMeta(env, meta2);
+    }
     await audit(env, principal2.username, "backup.restore", { id, mode, projectId: meta2.id });
     return { project: meta2, mode };
   }
   const newId = newAppId();
-  const meta = await publishVersion(env, principal2, {
-    id: newId,
-    existingMeta: null,
-    html: payload.html,
-    fileSize: htmlBytes,
-    fileName: "backup.html",
-    title: (payload.title + "\uFF08\u9084\u539F\uFF09").slice(0, 120),
-    note: `\u9084\u539F\u5099\u4EFD v${bmeta.version}`,
-    icons
-  });
+  let meta = null;
+  const mapped = /* @__PURE__ */ new Map();
+  for (const ver of versions) {
+    meta = await publishVersion(env, principal2, {
+      id: newId,
+      existingMeta: meta,
+      html: ver.html,
+      fileSize: bytesOf(ver.html),
+      fileName: "backup.html",
+      title: (payload.title + "\uFF08\u9084\u539F\uFF09").slice(0, 120),
+      note: `\u9084\u539F\u5099\u4EFD v${ver.v}`,
+      icons: ver.v === bmeta.version ? icons : null,
+      expectedRev: meta ? meta.rev : void 0
+    });
+    mapped.set(ver.v, meta.currentVersion);
+    if ((meta.retention || 3) < versions.length) {
+      meta.retention = Math.min(100, versions.length);
+      await saveMeta(env, meta);
+    }
+  }
+  const targetNew = mapped.get(bmeta.version);
+  if (targetNew && meta.currentVersion !== targetNew)
+    meta = await rollbackVersion(env, principal2, meta, targetNew, meta.rev);
   await audit(env, principal2.username, "backup.restore", { id, mode: "new", projectId: meta.id });
   return { project: meta, mode: "new" };
 }
@@ -1822,7 +2142,7 @@ async function getMaintenance(env, fresh = false) {
     const raw = await env.APPS_KV.get("maintenance:config");
     if (raw) cfg = JSON.parse(raw);
   } catch {
-    cfg = null;
+    return null;
   }
   cache = { at: Date.now(), cfg };
   return cfg;
@@ -1842,8 +2162,9 @@ function publicMaintenance(cfg) {
     active,
     contentMaintenance: !!(active && cfg.contentMaintenance),
     message: active ? cfg.message || "" : "",
-    startsAt: cfg ? cfg.startsAt || null : null,
-    endsAt: cfg ? cfg.endsAt || null : null
+    // Schedule is only public while maintenance is actually active.
+    startsAt: active ? cfg.startsAt || null : null,
+    endsAt: active ? cfg.endsAt || null : null
   };
 }
 function retryAfterSeconds(cfg, now = Date.now()) {
@@ -1885,11 +2206,19 @@ async function handlePublish(req, env, rid) {
   if (!tokenScopeOk(p, "projects:write"))
     return err("FORBIDDEN", "token \u7F3A\u5C11 projects:write scope", 403, rid);
   const idemKey = req.headers.get("idempotency-key");
+  if (idemKey && idemKey.length > 128)
+    return err("VALIDATE", "Idempotency-Key \u904E\u9577\uFF08\u4E0A\u9650 128\uFF09", 400, rid);
+  const body = await readJson(req);
+  const payloadHash = idemKey && p.token ? await sha256Hex(JSON.stringify(body)) : null;
   if (idemKey && p.token) {
     const prev = await env.APPS_KV.get(`idem:${p.token.id}:${idemKey}`);
-    if (prev) return json(JSON.parse(prev));
+    if (prev) {
+      const rec = JSON.parse(prev);
+      if (rec.payloadHash && rec.payloadHash !== payloadHash)
+        return err("CONFLICT", "Idempotency-Key \u5DF2\u7528\u65BC\u4E0D\u540C\u5167\u5BB9", 409, rid);
+      return json(rec.response || rec);
+    }
   }
-  const body = await readJson(req);
   const html = typeof body.html === "string" ? body.html : "";
   if (!html) return err("VALIDATE", "\u7F3A\u5C11 html", 400, rid);
   const size = new TextEncoder().encode(html).length;
@@ -1908,8 +2237,8 @@ async function handlePublish(req, env, rid) {
         html,
         fileSize: size,
         fileName: "publish.html",
-        title: body.title || null,
-        note: body.note || "",
+        title: normalizeTitle(body.title),
+        note: normalizeNote(body.note),
         icons: null,
         expectedRev: body.expectedRev ?? null
       });
@@ -1920,8 +2249,8 @@ async function handlePublish(req, env, rid) {
         html,
         fileSize: size,
         fileName: "publish.html",
-        title: body.title || null,
-        note: body.note || "",
+        title: normalizeTitle(body.title),
+        note: normalizeNote(body.note),
         icons: null
       });
     }
@@ -1936,7 +2265,7 @@ async function handlePublish(req, env, rid) {
     if (idemKey && p.token)
       await env.APPS_KV.put(
         `idem:${p.token.id}:${idemKey}`,
-        JSON.stringify(out),
+        JSON.stringify({ payloadHash, response: out }),
         { expirationTtl: 86400 }
       );
     await audit(
@@ -1947,7 +2276,8 @@ async function handlePublish(req, env, rid) {
     );
     return json(out);
   } catch (e) {
-    if (e.code === "CONFLICT") return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u66F4\u65B0", 409, rid);
+    if (e.code === "CONFLICT") return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u5E36\u6700\u65B0 expectedRev \u91CD\u8A66", 409, rid);
+    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
     throw e;
   }
 }
@@ -1978,8 +2308,8 @@ async function handleUpload(req, env, rid) {
     icons = { icon180Bytes, icon512Bytes };
   }
   const projectId = form.get("projectId");
-  const title = (form.get("title") || "").toString().trim().slice(0, 120) || null;
-  const note = (form.get("note") || "").toString().trim().slice(0, 200);
+  const title = normalizeTitle((form.get("title") || "").toString());
+  const note = normalizeNote((form.get("note") || "").toString());
   try {
     if (projectId) {
       const existing = await getMeta(env, String(projectId));
@@ -2031,6 +2361,7 @@ async function handleUpload(req, env, rid) {
   } catch (e) {
     if (e.code === "CONFLICT")
       return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66", 409, rid);
+    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
     if (e.message === "STORE_VERIFY")
       return err("STORE", "\u5BEB\u5165\u5F8C\u8B80\u56DE\u9A57\u8B49\u5931\u6557\uFF0C\u8ACB\u91CD\u8A66", 503, rid);
     throw e;
@@ -2052,7 +2383,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.2.1", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.3.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -2060,14 +2391,18 @@ var upload_default = {
         return json({
           ok: true,
           needsSetup: names.length === 0,
-          legacyEnabled: legacyEnabled(env),
+          legacyEnabled: false,
           maintenance: publicMaintenance(await getMaintenance(env))
         });
       }
+      if ((req.headers.get("authorization") || "").startsWith("Bearer hta_")) {
+        const allowed = path === "/api/publish" && req.method === "POST" || path === "/api/projects" && req.method === "GET" || /^\/api\/projects\/[A-Za-z0-9_-]{16,}$/.test(path) && req.method === "GET" || /^\/api\/projects\/[A-Za-z0-9_-]{16,}\/rollback$/.test(path) && req.method === "POST";
+        if (!allowed) return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u6B64\u7AEF\u9EDE", 403, rid);
+      }
       const maintCfg = await getMaintenance(env);
-      if (maintenanceActive(maintCfg) && !["/", "/admin", "/api/login", "/login", "/api/logout", "/api/setup"].includes(path)) {
+      if (maintenanceActive(maintCfg) && !["/", "/admin", "/api/login", "/api/logout", "/api/setup"].includes(path)) {
         const auth = await requireAuth(req, env, rid);
-        if (!auth.principal || auth.principal.role !== "admin") {
+        if (!auth.principal || auth.principal.role !== "admin" || auth.principal.token) {
           return json(
             {
               ok: false,
@@ -2088,8 +2423,8 @@ var upload_default = {
         if ((await listUsernames(env)).length > 0)
           return err("FORBIDDEN", "\u521D\u59CB\u8A2D\u5B9A\u5DF2\u5B8C\u6210", 403, rid);
         const { legacyPassword, username, password } = await readJson(req);
-        if (!await legacyPasswordOk(env, legacyPassword))
-          return err("AUTH", "\u820A\u5BC6\u78BC\u932F\u8AA4", 401, rid);
+        if (!env.UPLOAD_PASSWORD || typeof legacyPassword !== "string" || !constantTimeEqual(legacyPassword, env.UPLOAD_PASSWORD))
+          return err("AUTH", "\u8A2D\u5B9A\u5BC6\u78BC\u932F\u8AA4", 401, rid);
         if (!validUsername(username)) return err("VALIDATE", "\u5E33\u865F\u683C\u5F0F\u4E0D\u7B26\uFF08\u82F1\u6578/._-\uFF0C2-32 \u5B57\uFF09", 400, rid);
         if (!validPassword(password)) return err("VALIDATE", "\u5BC6\u78BC\u81F3\u5C11 10 \u5B57", 400, rid);
         const user = {
@@ -2119,7 +2454,8 @@ var upload_default = {
         if (limit.locked)
           return err("RATE_LIMIT", `\u5617\u8A66\u6B21\u6578\u904E\u591A\uFF0C\u8ACB ${Math.ceil(limit.retryAfterMs / 6e4)} \u5206\u9418\u5F8C\u518D\u8A66`, 429, rid);
         const user = validUsername(name) ? await getUser(env, name) : null;
-        const ok = user && !user.disabled && await verifyPassword(env, String(password || ""), user.pw);
+        const pwOk = user ? await verifyPassword(env, String(password || ""), user.pw) : false;
+        const ok = user && !user.disabled && pwOk;
         if (!ok) {
           if (!user) await verifyPassword(env, String(password || ""), null);
           await recordLoginFailure(req, env, name);
@@ -2141,17 +2477,32 @@ var upload_default = {
           { "set-cookie": await createSession(env, user) }
         );
       }
-      if (path === "/login" && req.method === "POST") {
-        if (!csrfOk(req)) return err("CSRF", "\u7F3A\u5C11\u5B89\u5168\u6A19\u982D\u6216\u4F86\u6E90\u4E0D\u7B26", 403, rid);
-        const { password } = await readJson(req);
-        if (!await legacyPasswordOk(env, password))
-          return err("AUTH", "\u5BC6\u78BC\u932F\u8AA4", 401, rid);
-        return json({ ok: true }, 200, { "set-cookie": await legacyCookie(env) });
-      }
       if (path === "/api/me" && req.method === "GET") {
         const auth = await requireAuth(req, env, rid);
         if (auth.response) return auth.response;
-        return json({ ok: true, principal: auth.principal });
+        let notice = null;
+        try {
+          const raw = await env.APPS_KV.get("notice:config");
+          const cfg = raw ? JSON.parse(raw) : null;
+          if (cfg && cfg.enabled && (!cfg.startsAt || Date.now() >= Date.parse(cfg.startsAt))) {
+            const user = await getUser(env, auth.principal.username);
+            if (!user || user.noticeSeenVersion !== cfg.version)
+              notice = { title: cfg.title, body: cfg.body, version: cfg.version };
+          }
+        } catch {
+        }
+        return json({ ok: true, principal: auth.principal, notice });
+      }
+      if (path === "/api/notice/seen" && req.method === "POST") {
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        const body = await readJson(req);
+        const user = await getUser(env, auth.principal.username);
+        if (user) {
+          user.noticeSeenVersion = String(body.version || "");
+          await saveUser(env, user);
+        }
+        return json({ ok: true });
       }
       if (path === "/api/logout" && req.method === "POST") {
         const auth = await requireAuth(req, env, rid, { mutation: true });
@@ -2164,8 +2515,6 @@ var upload_default = {
       if (path === "/api/change-password" && req.method === "POST") {
         const auth = await requireAuth(req, env, rid, { mutation: true });
         if (auth.response) return auth.response;
-        if (auth.principal.legacy)
-          return err("VALIDATE", "\u820A\u5BC6\u78BC\u767B\u5165\u7121\u6CD5\u8B8A\u66F4\u5BC6\u78BC\uFF0C\u8ACB\u5148\u5EFA\u7ACB\u5E33\u865F", 400, rid);
         const { current, next } = await readJson(req);
         if (!validPassword(next)) return err("VALIDATE", "\u65B0\u5BC6\u78BC\u81F3\u5C11 10 \u5B57", 400, rid);
         const user = await getUser(env, auth.principal.username);
@@ -2183,6 +2532,8 @@ var upload_default = {
       if (path === "/api/projects" && req.method === "GET") {
         const auth = await requireAuth(req, env, rid);
         if (auth.response) return auth.response;
+        if (!tokenScopeOk(auth.principal, "projects:read"))
+          return err("FORBIDDEN", "token \u7F3A\u5C11 projects:read scope", 403, rid);
         return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
       }
       const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version)?$/);
@@ -2200,17 +2551,18 @@ var upload_default = {
           if (!allowed) return err("FORBIDDEN", "token scope \u4E0D\u8DB3", 403, rid);
         }
         if (!sub && req.method === "GET") {
-          const migrated = await ensureMigrated(env, meta);
+          const view = normalizeMeta(meta);
           return json({
             ok: true,
-            project: publicMeta(migrated, appsOrigin(env)),
-            versions: publicVersions(migrated)
+            project: publicMeta(view, appsOrigin(env)),
+            versions: publicVersions(view)
           });
         }
         if (sub === "/download" && req.method === "GET") {
           const m = normalizeMeta(meta);
+          const cur = m.versions.find((v) => v.v === m.currentVersion);
           const html = await env.APPS_KV.get(
-            meta.versions ? `html:${id}:v${m.currentVersion}` : `html:${id}`
+            meta.versions ? blobKeyFor(id, cur) : `html:${id}`
           );
           if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528", 503, rid);
           await audit(env, auth.principal.username, "project.download", { id });
@@ -2225,7 +2577,9 @@ var upload_default = {
         if (!sub && req.method === "PATCH") {
           const body = await readJson(req);
           const m = await ensureMigrated(env, meta);
-          if (body.expectedRev != null && Number(body.expectedRev) !== (m.rev || 1))
+          if (body.expectedRev == null)
+            return err("VALIDATE", "\u7F3A\u5C11 expectedRev", 400, rid);
+          if (Number(body.expectedRev) !== (m.rev || 1))
             return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406", 409, rid);
           if (typeof body.title === "string" && body.title.trim())
             m.title = body.title.trim().slice(0, 120);
@@ -2241,8 +2595,9 @@ var upload_default = {
           if (typeof body.pinned === "boolean") m.pinned = body.pinned;
           if (body.retention != null) {
             const r = Number(body.retention);
-            if (!Number.isInteger(r) || r < 1 || r > 100)
-              return err("VALIDATE", "\u4FDD\u7559\u7248\u672C\u6578\u9808\u70BA 1\u2013100", 400, rid);
+            const cap = auth.principal.role === "admin" ? 100 : 10;
+            if (!Number.isInteger(r) || r < 1 || r > cap)
+              return err("VALIDATE", `\u4FDD\u7559\u7248\u672C\u6578\u9808\u70BA 1\u2013${cap}`, 400, rid);
             m.retention = r;
           }
           m.rev = (m.rev || 1) + 1;
@@ -2263,12 +2618,19 @@ var upload_default = {
         if (sub === "/pin-version" && req.method === "POST") {
           const body = await readJson(req);
           const m = await ensureMigrated(env, meta);
+          if (body.expectedRev == null)
+            return err("VALIDATE", "\u7F3A\u5C11 expectedRev", 400, rid);
+          if (Number(body.expectedRev) !== (m.rev || 1))
+            return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406", 409, rid);
           const v = Number(body.version);
           if (!m.versions.some((x) => x.v === v))
             return err("VALIDATE", "\u7248\u672C\u4E0D\u5B58\u5728", 404, rid);
           const set = new Set(m.pinnedVersions || []);
-          if (body.pinned) set.add(v);
-          else set.delete(v);
+          if (body.pinned) {
+            if (!set.has(v) && set.size >= (m.retention || 3))
+              return err("VALIDATE", "\u91D8\u9078\u7248\u672C\u6578\u5DF2\u9054\u4FDD\u7559\u4E0A\u9650\uFF0C\u8ACB\u5148\u63D0\u9AD8\u4FDD\u7559\u7248\u672C\u6578\u6216\u53D6\u6D88\u5176\u4ED6\u91D8\u9078", 400, rid);
+            set.add(v);
+          } else set.delete(v);
           m.pinnedVersions = [...set].sort((a, b) => a - b);
           m.rev = (m.rev || 1) + 1;
           m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -2335,7 +2697,13 @@ var upload_default = {
           includeVersions: !!body.includeVersions
         });
         if (r.error) return err(r.error[0], r.error[1], r.error[2], rid);
-        return json({ ok: true, backup: r.backup, usedBytes: r.usedBytes, quotaBytes: r.quotaBytes });
+        return json({
+          ok: true,
+          backup: r.backup,
+          usedBytes: r.usedBytes,
+          quotaBytes: r.quotaBytes,
+          warnings: r.warnings || []
+        });
       }
       const bk = path.match(/^\/api\/backups\/([A-Za-z0-9_-]{16,})(\/restore|\/download)?$/);
       if (bk) {
@@ -2357,6 +2725,7 @@ var upload_default = {
           if (sub === "/download" && req.method === "GET") {
             const got = await readBackupPayload(env, auth.principal.username, bid);
             if (!got) return err("VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404, rid);
+            await audit(env, auth.principal.username, "backup.download", { id: bid });
             const isBundle = !!got.payload.versions;
             return new Response(isBundle ? JSON.stringify(got.payload, null, 2) : got.payload.html, {
               headers: {
@@ -2389,6 +2758,7 @@ var upload_default = {
             return err("STORE", "\u5099\u4EFD\u8CC7\u6599\u640D\u58DE\u6216\u907A\u5931", 503, rid);
           if (e.message === "BACKUP_TOO_LARGE")
             return err("VALIDATE", "\u5099\u4EFD\u89E3\u58D3\u5F8C\u8D85\u904E\u4E0A\u9650", 413, rid);
+          if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
           throw e;
         }
         return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
@@ -2404,13 +2774,16 @@ var upload_default = {
         const p = auth.principal;
         if (p.token) return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u7BA1\u7406\u7AEF\u9EDE", 403, rid);
         if (path === "/api/admin/tokens" && req.method === "GET") {
-          const idxRaw = await env.APPS_KV.get("apitokens:index");
-          const ids = idxRaw ? JSON.parse(idxRaw) : [];
           const tokens = [];
-          for (const hash of ids) {
-            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+          for (const name of await listAllKeys(env, "apitoken:")) {
+            const raw = await env.APPS_KV.get(name);
             if (!raw) continue;
-            const r = JSON.parse(raw);
+            let r;
+            try {
+              r = JSON.parse(raw);
+            } catch {
+              continue;
+            }
             tokens.push({
               id: r.id,
               name: r.name,
@@ -2433,6 +2806,8 @@ var upload_default = {
           const scopes = (Array.isArray(body.scopes) ? body.scopes : []).filter((x) => TOKEN_SCOPES.includes(x));
           if (!scopes.length) return err("VALIDATE", "\u81F3\u5C11\u9078\u4E00\u500B scope", 400, rid);
           const days = body.expiresDays == null ? 90 : Number(body.expiresDays);
+          if (!Number.isInteger(days) || days < 1 || days > 90)
+            return err("VALIDATE", "token \u5230\u671F\u5929\u6578\u9808\u70BA 1\u201390\uFF08\u4E0D\u53EF\u6C38\u4E0D\u904E\u671F\uFF09", 400, rid);
           const bytes = crypto.getRandomValues(new Uint8Array(32));
           const token = "hta_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
           const hash = await sha256Hex(token);
@@ -2444,34 +2819,53 @@ var upload_default = {
             scopes,
             createdAt: (/* @__PURE__ */ new Date()).toISOString(),
             createdBy: p.username,
-            expiresAt: days > 0 ? new Date(Date.now() + days * 864e5).toISOString() : null,
+            expiresAt: new Date(Date.now() + days * 864e5).toISOString(),
             lastUsedAt: null,
             revoked: false
           };
           await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(rec));
-          const idxRaw = await env.APPS_KV.get("apitokens:index");
-          const ids = idxRaw ? JSON.parse(idxRaw) : [];
-          ids.push(hash);
-          await env.APPS_KV.put("apitokens:index", JSON.stringify(ids));
           await audit(env, p.username, "token.create", { name: rec.name, owner, scopes });
           return json({ ok: true, token, record: { ...rec } });
         }
         const tokenDel = path.match(/^\/api\/admin\/tokens\/([A-Za-z0-9-]+)$/);
         if (tokenDel && req.method === "DELETE") {
-          const idxRaw = await env.APPS_KV.get("apitokens:index");
-          const ids = idxRaw ? JSON.parse(idxRaw) : [];
-          for (const hash of ids) {
-            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+          for (const name of await listAllKeys(env, "apitoken:")) {
+            const raw = await env.APPS_KV.get(name);
             if (!raw) continue;
-            const r = JSON.parse(raw);
+            let r;
+            try {
+              r = JSON.parse(raw);
+            } catch {
+              continue;
+            }
             if (r.id === tokenDel[1]) {
               r.revoked = true;
-              await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(r));
+              await env.APPS_KV.put(name, JSON.stringify(r));
               await audit(env, p.username, "token.revoke", { name: r.name });
               return json({ ok: true, revoked: r.id });
             }
           }
           return err("VALIDATE", "token \u4E0D\u5B58\u5728", 404, rid);
+        }
+        if (path === "/api/admin/notice" && req.method === "GET") {
+          const raw = await env.APPS_KV.get("notice:config");
+          return json({ ok: true, notice: raw ? JSON.parse(raw) : null });
+        }
+        if (path === "/api/admin/notice" && req.method === "PUT") {
+          const body = await readJson(req);
+          if (body.startsAt && isNaN(Date.parse(body.startsAt)))
+            return err("VALIDATE", "\u751F\u6548\u6642\u9593\u683C\u5F0F\u4E0D\u7B26", 400, rid);
+          const cfg = {
+            enabled: !!body.enabled,
+            title: String(body.title || "").slice(0, 80),
+            body: String(body.body || "").slice(0, 2e3),
+            startsAt: body.startsAt || null,
+            version: (/* @__PURE__ */ new Date()).toISOString(),
+            updatedBy: p.username
+          };
+          await env.APPS_KV.put("notice:config", JSON.stringify(cfg));
+          await audit(env, p.username, "notice.update", { enabled: cfg.enabled, title: cfg.title });
+          return json({ ok: true, notice: cfg });
         }
         if (path === "/api/admin/maintenance" && req.method === "GET") {
           const freshCfg = await getMaintenance(env, true);
@@ -2535,24 +2929,26 @@ var upload_default = {
           const raw = await env.APPS_KV.get("systembackup:last");
           return json({ ok: true, last: raw ? JSON.parse(raw) : null });
         }
-        if (path === "/api/admin/system-backup/export" && req.method === "GET") {
+        if (path === "/api/admin/system-backup/export" && req.method === "POST") {
+          const body = await readJson(req);
+          const meUser = await getUser(env, p.username);
+          if (!meUser || !await verifyPassword(env, String(body.password || ""), meUser.pw))
+            return err("AUTH", "\u5BC6\u78BC\u932F\u8AA4\uFF0C\u532F\u51FA\u5DF2\u53D6\u6D88", 401, rid);
           const ALLOW = [
             "meta:",
             "html:",
             "icon180:",
             "icon512:",
             "user:",
-            "users:index",
             "backup:",
             "backupmeta:",
             "backupindex:",
             "maintenance:config"
           ];
-          const listed = await env.APPS_KV.list({ limit: 1e3 });
           const entries = {};
-          for (const k of listed.keys) {
-            if (!ALLOW.some((pre) => k.name.startsWith(pre))) continue;
-            const v = await env.APPS_KV.get(k.name, "arrayBuffer");
+          for (const name of await listAllKeys(env, "")) {
+            if (!ALLOW.some((pre) => name.startsWith(pre))) continue;
+            const v = await env.APPS_KV.get(name, "arrayBuffer");
             if (!v) continue;
             const bytes = new Uint8Array(v);
             let text = null;
@@ -2560,18 +2956,32 @@ var upload_default = {
               text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
             } catch {
             }
-            if (text != null && !k.name.startsWith("backup:") && !k.name.startsWith("icon"))
-              entries[k.name] = { encoding: "utf8", data: text, bytes: bytes.length };
+            if (text != null && name.startsWith("user:")) {
+              try {
+                const u = JSON.parse(text);
+                delete u.pw;
+                u.mustChangePassword = true;
+                text = JSON.stringify(u);
+              } catch {
+                continue;
+              }
+            }
+            if (text != null && !name.startsWith("backup:") && !name.startsWith("icon"))
+              entries[name] = { encoding: "utf8", data: text, bytes: bytes.length };
             else {
               let bin = "";
               for (let i = 0; i < bytes.length; i += 8192)
                 bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-              entries[k.name] = { encoding: "base64", data: btoa(bin), bytes: bytes.length };
+              entries[name] = { encoding: "base64", data: btoa(bin), bytes: bytes.length };
             }
           }
           const payload = JSON.stringify({
             exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+            version: "2.3.0",
             keyCount: Object.keys(entries).length,
+            complete: true,
+            passwordHashesExcluded: true,
+            note: "user \u8A18\u9304\u4E0D\u542B\u5BC6\u78BC\u96DC\u6E4A\uFF0C\u9084\u539F\u5F8C\u9808\u91CD\u8A2D\u5BC6\u78BC",
             entries
           });
           await audit(env, p.username, "systembackup.export", { keys: Object.keys(entries).length });
@@ -2585,12 +2995,15 @@ var upload_default = {
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });
         if (path === "/api/admin/audit" && req.method === "GET") {
-          const listed = await env.APPS_KV.list({ prefix: "audit:", limit: 1e3 });
-          const names = listed.keys.map((k) => k.name).sort().reverse().slice(0, 50);
+          const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 50);
           const events = [];
           for (const n of names) {
             const raw = await env.APPS_KV.get(n);
-            if (raw) events.push(JSON.parse(raw));
+            if (!raw) continue;
+            try {
+              events.push(JSON.parse(raw));
+            } catch {
+            }
           }
           return json({ ok: true, events });
         }
@@ -2633,9 +3046,31 @@ var upload_default = {
             const guard = await guardLastAdmin(env, target, rid);
             if (guard) return guard;
             await deleteAllBackups(env, target.username);
+            let transferred = 0;
+            for (const name of await listAllKeys(env, "meta:")) {
+              const raw = await env.APPS_KV.get(name);
+              if (!raw) continue;
+              let m;
+              try {
+                m = JSON.parse(raw);
+              } catch {
+                continue;
+              }
+              if (m.owner === target.username && !m.deleted) {
+                m.owner = p.username;
+                m.rev = (m.rev || 1) + 1;
+                await saveMeta(env, m);
+                transferred++;
+              }
+            }
             await removeUser(env, target.username);
-            await audit(env, p.username, "account.delete", { username: target.username });
-            return json({ ok: true, deleted: target.username });
+            await audit(
+              env,
+              p.username,
+              "account.delete",
+              { username: target.username, transferredProjects: transferred }
+            );
+            return json({ ok: true, deleted: target.username, transferredProjects: transferred });
           }
           const body = await readJson(req);
           const demoting = body.role && body.role !== "admin" && target.role === "admin";
@@ -2659,7 +3094,8 @@ var upload_default = {
             target.pw = await hashPassword(env, body.password);
             target.mustChangePassword = true;
           }
-          target.sessionVersion = (target.sessionVersion || 1) + 1;
+          if (body.password || disabling || demoting)
+            target.sessionVersion = (target.sessionVersion || 1) + 1;
           await saveUser(env, target);
           await audit(
             env,
@@ -2673,7 +3109,7 @@ var upload_default = {
       }
       return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
     } catch (e) {
-      return err("STORE", "\u4F3A\u670D\u5668\u932F\u8AA4\uFF1A" + e.message, 500, rid);
+      return err("STORE", "\u4F3A\u670D\u5668\u932F\u8AA4\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 500, rid);
     }
   }
 };

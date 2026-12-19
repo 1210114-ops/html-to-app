@@ -2,6 +2,12 @@
 
 ## 2.3.0 — 2026-12-19
 
+- Login notice popup: admin-configurable title/body/effective time under
+  the maintenance card, glass modal on login, per-user read tracking
+  (re-shows when the notice is updated), admin preview, XSS-safe rendering.
+
+## 2.3.0 — 2026-12-19
+
 - Full debug audit fixes: API token default-deny routing and no admin-role
   inheritance; content edge-cache no longer sends long browser cache headers;
   per-account project/storage quotas, retention and pin caps.

@@ -1,6 +1,7 @@
 // workers/shared.js
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
+var INJECT_VERSION = 2;
 function json(obj, status = 200, extra = {}) {
   return new Response(JSON.stringify(obj), {
     status,
@@ -13,8 +14,12 @@ function err(code, message, status, requestId) {
 function newRequestId() {
   return crypto.randomUUID().slice(0, 8);
 }
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 function injectMeta(html, { id, title }) {
   html = html.replace(/<link[^>]+rel\s*=\s*["'][^"']*(apple-touch-icon|manifest)[^"']*["'][^>]*>/gi, "");
@@ -44,6 +49,7 @@ ${html}
 </body></html>`;
 }
 function manifestFor(id, title, hasIcon = false) {
+  title = String(title ?? "Web App");
   return {
     name: title,
     short_name: title.slice(0, 12),
@@ -59,6 +65,18 @@ function manifestFor(id, title, hasIcon = false) {
   };
 }
 
+// workers/auth.js
+var SESSION_TTL = 7 * 24 * 3600;
+var ADMIN_SESSION_TTL = 24 * 3600;
+var AUDIT_TTL = 90 * 24 * 3600;
+var LOCK_MS = 15 * 60 * 1e3;
+var enc = new TextEncoder();
+
+// workers/projects.js
+var MAX_USER_BYTES = 200 * 1024 * 1024;
+var blobKeyFor = (id, version) => version && version.blob || `html:${id}:v${version ? version.v : 1}`;
+var iconKeyFor = (kind, id, version) => version && (kind === "icon180" ? version.iconKey180 : version.iconKey512) || `${kind}:${id}:v${version ? version.iconVersion : 1}`;
+
 // workers/icon.js
 var ICON_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAABRklEQVR42u3SsREAAAQAMYxteRbQ6pIR/j6jJ+BSEmAOzIE5MAfmwByYA3NgDswB5sAcmANzYA7MgTkwB+bAHGAOzIE5MAfmwByYA3NgDswB5sAcmANzYA7MgTkwB+bAHJgDzIE5MAfmwByYA3NgDsyBOcAcmANzYA7MgTkwB+bAHJgDzIE5MAfmwByYA3NgDsyBOTAHmANzYA7MgTkwB+bAHJgDc4A5MAfmwByYA3NgDsyBOTAHmANzYA7MgTkwB+bAHJgDc2AOMAfmwByYA3NgDsyBOTAH5gBzYA7MgTkwB+bAHJgDc2AOMAfmwByYA3NgDsyBOTAH5sAcYA7MgTkwB+bAHJgDc2AOzAHmwByYA3NgDsyBOTAH5sAcYA7MgTkwB+bAHJgDc2AOzIE5wByYA3NgDsyBOTAH5sAcmAPMgTkwB18WTpoC4VwYOFMAAAAASUVORK5CYII=";
 
@@ -71,7 +89,7 @@ async function getMaintenance(env, fresh = false) {
     const raw = await env.APPS_KV.get("maintenance:config");
     if (raw) cfg = JSON.parse(raw);
   } catch {
-    cfg = null;
+    return null;
   }
   cache = { at: Date.now(), cfg };
   return cfg;
@@ -116,7 +134,7 @@ var PROBE = `<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="\u63A2\u91DD\u9801">
 <link rel="apple-touch-icon" href="/probe/icon.png">
 <link rel="manifest" href="/probe/manifest.json">
-<style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px;background:#111;color:#eee;line-height:1.8}
+<style>:root{--sat:env(safe-area-inset-top)}body{font-family:-apple-system,sans-serif;margin:0;padding:24px;background:#111;color:#eee;line-height:1.8}
 button{font-size:17px;padding:12px 20px;border-radius:10px;border:none;background:#0a84ff;color:#fff}</style></head>
 <body><h2>Standalone \u63A2\u91DD\u9801</h2><div id="info"></div>
 <button id="tap">\u9EDE\u6211\u8A08\u6578</button> <span id="count"></span>
@@ -129,12 +147,12 @@ document.getElementById('info').innerHTML=
  'standalone (navigator): '+navigator.standalone+'<br>'+
  'display-mode standalone: '+matchMedia('(display-mode: standalone)').matches+'<br>'+
  'viewport: '+innerWidth+'x'+innerHeight+'<br>'+
- 'safe-area top: '+getComputedStyle(document.documentElement).getPropertyValue('--sat')+'<br>'+
+ 'safe-area top: '+getComputedStyle(document.body).getPropertyValue('--sat')+'<br>'+
  'online: '+navigator.onLine+'<br>UA: '+navigator.userAgent;
 <\/script></body></html>`;
 var ICON_HEADERS = {
   "content-type": "image/png",
-  "cache-control": "public, max-age=86400",
+  "cache-control": "no-cache",
   "x-content-type-options": "nosniff",
   "content-security-policy": "sandbox"
 };
@@ -152,11 +170,18 @@ async function flushOpens(env) {
   for (const [id, n] of batch) {
     try {
       const raw = await env.APPS_KV.get(`stats:${id}`);
-      const cur = raw ? JSON.parse(raw) : { opens: 0, lastOpenAt: null };
+      let cur = { opens: 0, lastOpenAt: null };
+      if (raw) {
+        try {
+          cur = JSON.parse(raw);
+        } catch {
+        }
+      }
       cur.opens = (cur.opens || 0) + n;
       cur.lastOpenAt = (/* @__PURE__ */ new Date()).toISOString();
       await env.APPS_KV.put(`stats:${id}`, JSON.stringify(cur));
     } catch {
+      pendingOpens.set(id, (pendingOpens.get(id) || 0) + n);
     }
   }
 }
@@ -201,7 +226,12 @@ var apps_default = {
       const [, id, sub] = m;
       const metaRaw = await env.APPS_KV.get(`meta:${id}`);
       if (!metaRaw) return err("VALIDATE", "\u9023\u7D50\u4E0D\u5B58\u5728", 404, rid);
-      const meta = JSON.parse(metaRaw);
+      let meta;
+      try {
+        meta = JSON.parse(metaRaw);
+      } catch {
+        return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
+      }
       if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt))
         return err("VALIDATE", "\u9023\u7D50\u5DF2\u5230\u671F", 410, rid);
       if (meta.deleted) return err("VALIDATE", "\u9023\u7D50\u5DF2\u522A\u9664", 410, rid);
@@ -212,7 +242,7 @@ var apps_default = {
       if (sub === "/icon.png" || sub === "/icon-512.png") {
         if (hasIcon) {
           const kind = sub === "/icon.png" ? "icon180" : "icon512";
-          const key = cur && cur.iconVersion ? `${kind}:${id}:v${cur.iconVersion}` : `${kind}:${id}`;
+          const key = cur && cur.iconVersion ? iconKeyFor(kind, id, cur) : `${kind}:${id}`;
           const buf = await env.APPS_KV.get(key, "arrayBuffer");
           if (!buf) return err("STORE", "\u5716\u6A19\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
           const etag2 = `"icon-${(cur && cur.iconSha || meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
@@ -223,19 +253,24 @@ var apps_default = {
         if (sub === "/icon-512.png") return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
         return iconResponse();
       }
-      const etag = `"${(cur && cur.sha256 || meta.sha256).slice(0, 16)}-v${meta.currentVersion || 1}"`;
+      const etag = `"${(cur && cur.sha256 || meta.sha256 || "").slice(0, 16)}-v${meta.currentVersion || 1}-i${INJECT_VERSION}"`;
       if (req.headers.get("if-none-match") === etag)
         return new Response(null, { status: 304, headers: { etag } });
       if (req.method === "GET") countOpen(env, ctx, id);
+      const titleHash = (await sha256Hex(String(meta.title || ""))).slice(0, 12);
       const cacheKey = new Request(
-        `https://cache.internal/a/${id}/${meta.currentVersion || 1}/${(cur && cur.sha256 || meta.sha256 || "").slice(0, 16)}`
+        `https://cache.internal/a/${id}/${meta.currentVersion || 1}/${(cur && cur.sha256 || meta.sha256 || "").slice(0, 16)}/${titleHash}/i${INJECT_VERSION}`
       );
       const cache2 = typeof caches !== "undefined" ? caches.default : null;
       if (cache2 && req.method === "GET") {
         const hit = await cache2.match(cacheKey).catch(() => null);
-        if (hit) return hit;
+        if (hit) {
+          const headers = new Headers(hit.headers);
+          headers.set("cache-control", "no-cache");
+          return new Response(hit.body, { status: hit.status, headers });
+        }
       }
-      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
+      const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
       if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
       const res = new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {
@@ -254,7 +289,7 @@ var apps_default = {
       }
       return res;
     } catch (e) {
-      return err("STORE", "\u4F3A\u670D\u5668\u932F\u8AA4\uFF1A" + e.message, 500, rid);
+      return err("STORE", "\u4F3A\u670D\u5668\u932F\u8AA4\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 500, rid);
     }
   }
 };

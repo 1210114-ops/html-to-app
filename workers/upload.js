@@ -278,7 +278,29 @@ export default {
       if (path === "/api/me" && req.method === "GET") {
         const auth = await requireAuth(req, env, rid);
         if (auth.response) return auth.response;
-        return json({ ok: true, principal: auth.principal });
+        let notice = null;
+        try {
+          const raw = await env.APPS_KV.get("notice:config");
+          const cfg = raw ? JSON.parse(raw) : null;
+          if (cfg && cfg.enabled && (!cfg.startsAt || Date.now() >= Date.parse(cfg.startsAt))) {
+            const user = await getUser(env, auth.principal.username);
+            if (!user || user.noticeSeenVersion !== cfg.version)
+              notice = { title: cfg.title, body: cfg.body, version: cfg.version };
+          }
+        } catch {}
+        return json({ ok: true, principal: auth.principal, notice });
+      }
+
+      if (path === "/api/notice/seen" && req.method === "POST") {
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        const body = await readJson(req);
+        const user = await getUser(env, auth.principal.username);
+        if (user) {
+          user.noticeSeenVersion = String(body.version || "");
+          await saveUser(env, user);
+        }
+        return json({ ok: true });
       }
 
       if (path === "/api/logout" && req.method === "POST") {
@@ -566,6 +588,27 @@ export default {
             }
           }
           return err("VALIDATE", "token 不存在", 404, rid);
+        }
+
+        if (path === "/api/admin/notice" && req.method === "GET") {
+          const raw = await env.APPS_KV.get("notice:config");
+          return json({ ok: true, notice: raw ? JSON.parse(raw) : null });
+        }
+        if (path === "/api/admin/notice" && req.method === "PUT") {
+          const body = await readJson(req);
+          if (body.startsAt && isNaN(Date.parse(body.startsAt)))
+            return err("VALIDATE", "生效時間格式不符", 400, rid);
+          const cfg = {
+            enabled: !!body.enabled,
+            title: String(body.title || "").slice(0, 80),
+            body: String(body.body || "").slice(0, 2000),
+            startsAt: body.startsAt || null,
+            version: new Date().toISOString(),
+            updatedBy: p.username,
+          };
+          await env.APPS_KV.put("notice:config", JSON.stringify(cfg));
+          await audit(env, p.username, "notice.update", { enabled: cfg.enabled, title: cfg.title });
+          return json({ ok: true, notice: cfg });
         }
 
         if (path === "/api/admin/maintenance" && req.method === "GET") {

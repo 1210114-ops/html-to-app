@@ -692,5 +692,20 @@ const iconRes = await apps.fetch(new Request(`https://a/a/${pid}/icon.png`), env
 check("icon cache-control no-cache", iconRes.headers.get("cache-control") === "no-cache");
 
 
+
+// --- 2.3.0: login notice ---
+await post("/api/admin/notice", {}, adminCookie).catch(() => {});
+const noticePut = await upload.fetch(new Request("https://u/api/admin/notice", {
+  method: "PUT", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ enabled: true, title: "系統公告", body: "<b>hi</b> 明天維護" }),
+}), env);
+check("notice saved", noticePut.status === 200);
+const meNotice = await (await get("/api/me", aliceCookie3)).json();
+check("notice pending for user", !!meNotice.notice && meNotice.notice.title === "系統公告");
+await post("/api/notice/seen", { version: meNotice.notice.version }, aliceCookie3);
+const meNotice2 = await (await get("/api/me", aliceCookie3)).json();
+check("notice seen not repeated", meNotice2.notice === null);
+check("notice UI present", pageText.includes("登入通知") && pageText.includes("showNotice"));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
