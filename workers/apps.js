@@ -27,9 +27,11 @@ document.getElementById('info').innerHTML=
  'online: '+navigator.onLine+'<br>UA: '+navigator.userAgent;
 </script></body></html>`;
 
+const ICON_HEADERS = { "content-type": "image/png", "cache-control": "public, max-age=86400",
+  "x-content-type-options": "nosniff", "content-security-policy": "sandbox" };
 function iconResponse() {
   const bytes = Uint8Array.from(atob(ICON_PNG_B64), (c) => c.charCodeAt(0));
-  return new Response(bytes, { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
+  return new Response(bytes, { headers: ICON_HEADERS });
 }
 
 export default {
@@ -48,15 +50,27 @@ export default {
           icons: [{ src: "/probe/icon.png", sizes: "180x180", type: "image/png" }] });
       if (url.pathname === "/probe/icon.png") return iconResponse();
 
-      const m = url.pathname.match(/^\/a\/([A-Za-z0-9_-]{16,})(\/manifest\.json|\/icon\.png)?$/);
+      const m = url.pathname.match(/^\/a\/([A-Za-z0-9_-]{16,})(\/manifest\.json|\/icon\.png|\/icon-512\.png)?$/);
       if (!m) return err("VALIDATE", "路徑不存在", 404, rid);
       const [, id, sub] = m;
       const metaRaw = await env.APPS_KV.get(`meta:${id}`);
       if (!metaRaw) return err("VALIDATE", "連結不存在", 404, rid);
       const meta = JSON.parse(metaRaw);
       if (meta.deleted) return err("VALIDATE", "連結已刪除", 410, rid);
-      if (sub === "/manifest.json") return json(manifestFor(id, meta.title));
-      if (sub === "/icon.png") return iconResponse();
+      if (sub === "/manifest.json") return json(manifestFor(id, meta.title, !!meta.icon));
+      if (sub === "/icon.png" || sub === "/icon-512.png") {
+        if (meta.icon) {
+          const key = sub === "/icon.png" ? `icon180:${id}` : `icon512:${id}`;
+          const buf = await env.APPS_KV.get(key, "arrayBuffer");
+          if (!buf) return err("STORE", "圖標暫時不可用，請稍後再試", 503, rid);
+          const etag = `"icon-${(meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
+          if (req.headers.get("if-none-match") === etag)
+            return new Response(null, { status: 304, headers: { etag } });
+          return new Response(buf, { headers: { ...ICON_HEADERS, etag } });
+        }
+        if (sub === "/icon-512.png") return err("VALIDATE", "路徑不存在", 404, rid);
+        return iconResponse();
+      }
       const html = await env.APPS_KV.get(`html:${id}`);
       if (!html) return err("STORE", "內容暫時不可用，請稍後再試", 503, rid);
       const etag = `"${meta.sha256.slice(0, 16)}-v2"`;
