@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.0 — 2026-12-19
+
+- Liquid-glass UI: floating capsule tab bar, FAB, login card and sticky header use real
+  `backdrop-filter` glass; cards use a faux-glass gradient for scroll performance.
+  Aurora background, `prefers-reduced-transparency` / `prefers-reduced-motion` /
+  no-backdrop-filter fallbacks, theme-color `#070A12`.
+- Maintenance mode: admin toggle in the overview with custom message and optional
+  schedule window. Non-admins see a maintenance screen and the API returns
+  `503 MAINTENANCE` with `Retry-After`; admins bypass with a banner. Published apps
+  keep working unless the separate content-maintenance switch is enabled.
+  Fail-open if the flag cannot be read.
+- Tests: 108 passing.
+
 ## 1.2.0
 
 - Account system: admin-created accounts only (no public registration), PBKDF2-SHA256

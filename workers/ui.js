@@ -8,46 +8,89 @@ export function renderPage(nonce, config) {
 const PAGE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070A12">
 <title>HTML-to-App 管理</title>
 <style nonce="__NONCE__">
-:root{--bg:#0B0E14;--panel:#131824;--panel2:#1A2130;--line:#232C3F;--text:#E8EDF7;--muted:#8B96AD;--accent:#4C8DFF;--danger:#FF5C5C;--ok:#3ECF8E;--warn:#FFB340}
+:root{--bg:#070A12;--line:rgba(255,255,255,.14);--text:#E8EDF7;--muted:#9AA7BF;--accent:#4C8DFF;--danger:#FF6B6B;--ok:#3ECF8E;--warn:#FFB340;
+--glass:rgba(255,255,255,.07);--glass-strong:rgba(20,26,40,.55);--card:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.04));
+--hi:inset 0 1px 0 rgba(255,255,255,.28);--shadow:0 18px 44px rgba(0,0,0,.42)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;font-family:-apple-system,"PingFang TC",sans-serif;background:var(--bg);color:var(--text)}
-header{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:10px;padding:14px 16px;padding-top:calc(14px + env(safe-area-inset-top));background:rgba(11,14,20,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
-header h1{font-size:18px;margin:0}
+body{margin:0;font-family:-apple-system,"PingFang TC",sans-serif;background:var(--bg);color:var(--text);min-height:100dvh}
+.aurora{position:fixed;inset:-20%;z-index:-1;pointer-events:none;overflow:hidden}
+.aurora i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
+.aurora i:nth-child(1){width:55vw;height:55vw;left:-10vw;top:-14vw;background:#2B5CFF;animation:drift1 26s ease-in-out infinite alternate}
+.aurora i:nth-child(2){width:48vw;height:48vw;right:-14vw;top:22vh;background:#7A3CFF;animation:drift2 32s ease-in-out infinite alternate}
+.aurora i:nth-child(3){width:40vw;height:40vw;left:18vw;bottom:-18vw;background:#0E7C86;animation:drift1 38s ease-in-out infinite alternate-reverse}
+@keyframes drift1{to{transform:translate(6vw,4vh) scale(1.12)}}
+@keyframes drift2{to{transform:translate(-5vw,6vh) scale(.92)}}
+header{position:sticky;top:12px;z-index:20;display:flex;align-items:center;gap:10px;margin:calc(10px + env(safe-area-inset-top)) 14px 0;padding:13px 18px;border-radius:22px;
+background:var(--glass-strong);border:1px solid var(--line);box-shadow:var(--hi),var(--shadow);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+header h1{font-size:18px;margin:0;letter-spacing:.02em}
 header .who{margin-left:auto;color:var(--muted);font-size:13px}
-main{max-width:880px;margin:0 auto;padding:16px 16px 110px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
-input,select,textarea{width:100%;font-size:16px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);margin:6px 0}
-label{font-size:13px;color:var(--muted);display:block;margin-top:10px}
-button{font-size:15px;padding:11px 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;width:100%}
-button.danger{color:var(--danger)}button.small{padding:7px 11px;font-size:13px;border-radius:9px}
+main{max-width:880px;margin:0 auto;padding:18px 16px 130px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:18px;margin-bottom:14px;box-shadow:var(--hi),0 10px 30px rgba(0,0,0,.3)}
+.card.glass{background:var(--glass-strong);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);box-shadow:var(--hi),var(--shadow)}
+.login-wrap{max-width:430px;margin:6vh auto 0}
+input,select,textarea{width:100%;font-size:16px;padding:13px 14px;border-radius:16px;border:1px solid var(--line);
+background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.05));color:var(--text);margin:6px 0;box-shadow:var(--hi);outline:none}
+input:focus,select:focus,textarea:focus{border-color:rgba(120,175,255,.8);box-shadow:var(--hi),0 0 0 3px rgba(76,141,255,.25)}
+label{font-size:13px;color:var(--muted);display:block;margin-top:12px}
+button{font-size:15px;padding:11px 16px;border-radius:16px;border:1px solid var(--line);
+background:linear-gradient(160deg,rgba(255,255,255,.13),rgba(255,255,255,.05));color:var(--text);cursor:pointer;box-shadow:var(--hi);
+transition:transform .16s ease,background .16s ease}
+button:active{transform:scale(.96)}
+button.primary{background:linear-gradient(160deg,rgba(110,168,255,.95),rgba(56,118,255,.9));border-color:rgba(160,200,255,.6);color:#fff;font-weight:700;width:100%;padding:14px}
+button.danger{color:var(--danger)}button.small{padding:8px 12px;font-size:13px;border-radius:12px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .muted{color:var(--muted);font-size:13px}.err{color:var(--danger);font-size:14px;min-height:20px}
-.ok{color:var(--ok)}a{color:var(--accent);word-break:break-all}
+.ok{color:var(--ok)}a{color:#8FBCFF;word-break:break-all}
 .proj{display:flex;gap:14px;align-items:center}
-.proj img{width:56px;height:56px;border-radius:14px;flex:0 0 auto;background:var(--panel2)}
+.proj img{width:56px;height:56px;border-radius:16px;flex:0 0 auto;background:rgba(255,255,255,.08);box-shadow:var(--hi)}
 .proj .grow{flex:1;min-width:0}.proj .title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
-.badge.off{color:var(--warn);border-color:var(--warn)}
-nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:10;display:flex;background:rgba(19,24,36,.97);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-nav.tabs button{flex:1;background:none;border:none;color:var(--muted);padding:12px 4px;font-size:13px;border-radius:0}
-nav.tabs button.active{color:var(--accent);font-weight:700}
-#fab{position:fixed;right:18px;bottom:calc(84px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;background:var(--accent);color:#fff;font-size:28px;border:none;box-shadow:0 8px 24px rgba(76,141,255,.45);z-index:11}
-.gauge{height:12px;border-radius:999px;background:var(--panel2);overflow:hidden}
-.gauge>div{height:100%;background:linear-gradient(90deg,var(--accent),#7AB0FF);border-radius:999px}
+.badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:rgba(255,255,255,.06)}
+.badge.off{color:var(--warn);border-color:rgba(255,179,64,.55)}
+nav.tabs{position:fixed;left:14px;right:14px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:20;display:flex;gap:4px;padding:7px;border-radius:999px;
+background:var(--glass-strong);border:1px solid var(--line);box-shadow:var(--hi),var(--shadow);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+nav.tabs button{flex:1;background:none;border:none;box-shadow:none;color:var(--muted);padding:10px 2px;font-size:13px;border-radius:999px;white-space:nowrap}
+nav.tabs button.active{color:#fff;font-weight:700;background:linear-gradient(160deg,rgba(255,255,255,.24),rgba(255,255,255,.1));box-shadow:var(--hi)}
+#fab{position:fixed;right:18px;bottom:calc(96px + env(safe-area-inset-bottom));width:60px;height:60px;border-radius:50%;z-index:21;
+background:linear-gradient(160deg,rgba(140,190,255,.85),rgba(56,118,255,.75));color:#fff;font-size:30px;border:1px solid rgba(190,220,255,.7);
+box-shadow:var(--hi),0 14px 34px rgba(56,118,255,.5);-webkit-backdrop-filter:blur(14px) saturate(180%);backdrop-filter:blur(14px) saturate(180%)}
+.gauge{height:12px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.4)}
+.gauge>div{height:100%;background:linear-gradient(90deg,var(--accent),#9CC4FF);border-radius:999px}
 .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
-.stat{background:var(--panel2);border-radius:14px;padding:14px}.stat b{font-size:22px;display:block}
+.stat{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.04));border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:var(--hi)}
+.stat b{font-size:22px;display:block}
 .timeline{border-left:2px solid var(--line);margin-left:8px;padding-left:18px}
 .timeline .ver{position:relative;padding:10px 0}
-.timeline .ver::before{content:"";position:absolute;left:-25px;top:16px;width:12px;height:12px;border-radius:50%;background:var(--panel2);border:2px solid var(--muted)}
+.timeline .ver::before{content:"";position:absolute;left:-25px;top:16px;width:12px;height:12px;border-radius:50%;background:#1A2130;border:2px solid var(--muted)}
 .timeline .ver.current::before{background:var(--accent);border-color:var(--accent)}
 h2{font-size:17px;margin:4px 0 12px}h3{font-size:15px;margin:16px 0 8px}
-@media(min-width:760px){nav.tabs{left:50%;transform:translateX(-50%);max-width:880px;border:1px solid var(--line);border-bottom:none;border-radius:16px 16px 0 0}}
+.banner{margin:12px 14px 0;padding:12px 16px;border-radius:18px;color:#FFD9A0;font-size:14px;
+background:rgba(255,179,64,.14);border:1px solid rgba(255,179,64,.45);box-shadow:var(--hi);
+-webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%)}
+.maint-wrap{max-width:440px;margin:8vh auto 0;text-align:center}
+.maint-gear{font-size:56px;color:var(--warn);line-height:1.1}
+.switch-row{display:flex;align-items:center;gap:10px;margin:12px 0}
+.switch-row input{width:auto;margin:0;transform:scale(1.35)}
+@media(min-width:760px){nav.tabs{left:50%;right:auto;transform:translateX(-50%);width:min(880px,calc(100% - 28px))}}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+header,nav.tabs,.card.glass,.banner{background:rgba(17,22,34,.97)}
+}
+@media(prefers-reduced-transparency:reduce){
+header,nav.tabs,.card,.card.glass,.banner,input,select,textarea,button{background:#131926;-webkit-backdrop-filter:none;backdrop-filter:none}
+.aurora{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+.aurora i{animation:none}button{transition:none}
+}
 </style></head>
 <body>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><h1>HTML-to-App</h1><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
+<div id="banner"></div>
 <main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
 <button id="fab" hidden aria-label="上傳新專案">＋</button>
@@ -79,9 +122,20 @@ const apiJson = (path, method, body) => api(path, { method, headers: { "content-
 const fmtBytes = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(2) + " MB";
 const fmtTime = (s) => s ? new Date(s).toLocaleString("zh-TW", { hour12: false }) : "-";
 
+let maint = null;
 async function boot() {
+  const status = await api("/api/bootstrap-status").catch(() => ({}));
+  maint = status.maintenance || null;
   try { me = (await api("/api/me")).principal; }
-  catch { return renderLogin(); }
+  catch {
+    if (maint && maint.active && !status.needsSetup) return renderMaintenance();
+    return renderLogin(status);
+  }
+  if (maint && maint.active && me.role !== "admin") return renderMaintenance();
+  if (maint && maint.active && me.role === "admin") {
+    const b = el("div", "banner", "⚠️ 維護模式開啟中：一般使用者目前無法存取後台，記得維護完到總覽關閉。");
+    document.getElementById("banner").replaceChildren(b);
+  }
   document.getElementById("who").textContent = me.username;
   const badge = document.getElementById("role-badge");
   badge.hidden = false; badge.textContent = me.legacy ? "舊密碼" : me.role;
@@ -110,10 +164,10 @@ function showTab(id) {
 }
 
 // ---------- 登入 / 初始設定 ----------
-async function renderLogin() {
+async function renderLogin(status) {
   tabsEl.hidden = true; fab.hidden = true;
-  const status = await api("/api/bootstrap-status").catch(() => ({}));
-  const card = el("div", "card");
+  status = status || await api("/api/bootstrap-status").catch(() => ({}));
+  const card = el("div", "card glass login-wrap");
   if (status.needsSetup) {
     card.append(el("h2", "", "建立第一個管理員帳號"),
       el("p", "muted", "用現有上傳密碼驗證身分，建立後即以帳號密碼登入。帳號只能由管理員在後台新增，不開放註冊。"));
@@ -332,7 +386,7 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   auditCard.append(el("h2", "", "最近活動"),
     ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action)) : [el("p", "muted", "尚無紀錄")]));
-  app.replaceChildren(card, auditCard);
+  app.replaceChildren(card, await maintenanceCard(), auditCard);
 }
 
 // ---------- 帳號管理 ----------
@@ -409,6 +463,63 @@ function renderSettings(notice) {
   card.append(errBox, okBox, el("h3", "", "登出"),
     btn("登出", "", async () => { await apiJson("/api/logout", "POST", {}).catch(() => {}); location.reload(); }));
   app.replaceChildren(card);
+}
+
+// ---------- 維護模式 ----------
+function renderMaintenance() {
+  tabsEl.hidden = true; fab.hidden = true;
+  const card = el("div", "card glass maint-wrap");
+  card.append(el("div", "maint-gear", "⚙️"), el("h2", "", "系統維護中"),
+    el("p", "", (maint && maint.message) || "系統維護中，請稍後再試"),
+    el("p", "muted", maint && maint.endsAt ? "預計恢復：" + fmtTime(maint.endsAt) : "恢復時間未定"),
+    el("p", "muted", maint && maint.contentMaintenance
+      ? "影響範圍：後台與已發布 App 暫時無法開啟" : "影響範圍：後台暫時無法使用，已發布 App 不受影響"),
+    el("p", "muted", "此頁會自動重試…"));
+  const retry = btn("立即重試", "primary", () => location.reload());
+  const adminLogin = btn("管理員登入", "small", () => renderLogin());
+  card.append(retry, el("p", ""), adminLogin);
+  app.replaceChildren(card);
+  setTimeout(() => location.reload(), 30000);
+}
+
+async function maintenanceCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "系統維護模式"));
+  let cfg;
+  try { cfg = (await api("/api/admin/maintenance")).maintenance; }
+  catch (e) { card.append(el("p", "err", e.message)); return card; }
+  const errBox = el("div", "err"); const okBox = el("div", "ok");
+  const mkSwitch = (label, checked) => {
+    const row = el("div", "switch-row");
+    const box = el("input"); box.type = "checkbox"; box.checked = !!checked;
+    row.append(box, el("span", "", label));
+    return { row, box };
+  };
+  const sw = mkSwitch("開啟維護模式（一般使用者看到維護畫面，API 回 503）", cfg.enabled);
+  const swContent = mkSwitch("同時暫停已發布 App（內容端也顯示維護頁）", cfg.contentMaintenance);
+  const msg = el("textarea"); msg.rows = 2; msg.maxLength = 500;
+  msg.placeholder = "維護訊息（顯示在維護畫面）"; msg.value = cfg.message || "";
+  const starts = el("input"); starts.type = "datetime-local";
+  const ends = el("input"); ends.type = "datetime-local";
+  const toLocal = (iso) => iso ? new Date(new Date(iso).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  starts.value = toLocal(cfg.startsAt); ends.value = toLocal(cfg.endsAt);
+  card.append(sw.row, swContent.row, el("label", "", "維護訊息"), msg,
+    el("label", "", "排程開始（選填，留空立即）"), starts,
+    el("label", "", "預計恢復（選填）"), ends, errBox, okBox,
+    btn("儲存維護設定", "primary", async () => {
+      try {
+        const d = await apiJson("/api/admin/maintenance", "PUT", {
+          enabled: sw.box.checked, contentMaintenance: swContent.box.checked,
+          message: msg.value.trim(),
+          startsAt: starts.value ? new Date(starts.value).toISOString() : null,
+          endsAt: ends.value ? new Date(ends.value).toISOString() : null,
+        });
+        okBox.textContent = d.active ? "已儲存，維護模式生效中（約 60 秒全球生效）" : "已儲存，維護模式未生效";
+        errBox.textContent = "";
+      } catch (e) { errBox.textContent = e.message; }
+    }),
+    el("p", "muted", "管理員登入後可繞過維護模式；開關約 60 秒內全球生效。"));
+  return card;
 }
 
 boot();

@@ -1,6 +1,26 @@
 // Apps worker: read-only. Serves uploaded HTML as top-level pages. No write APIs, no cookies.
 import { json, err, newRequestId, injectMeta, manifestFor } from "./shared.js";
 import { ICON_PNG_B64 } from "./icon.js";
+import { getMaintenance, maintenanceActive, retryAfterSeconds } from "./maintenance.js";
+
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function maintenancePage(cfg) {
+  const msg = esc(cfg.message || "系統維護中，請稍後再試");
+  const ends = cfg.endsAt ? `<p class="muted">預計恢復：${esc(new Date(cfg.endsAt).toLocaleString("zh-TW", { hour12: false }))}</p>` : "";
+  return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070A12"><title>系統維護中</title>
+<style>body{margin:0;min-height:100dvh;display:grid;place-items:center;font-family:-apple-system,"PingFang TC",sans-serif;
+background:radial-gradient(60% 50% at 20% 10%,rgba(76,141,255,.35),transparent),radial-gradient(50% 40% at 85% 90%,rgba(150,90,255,.3),transparent),#070A12;color:#E8EDF7;padding:24px}
+.card{max-width:420px;width:100%;text-align:center;padding:36px 28px;border-radius:28px;background:rgba(255,255,255,.08);
+border:1px solid rgba(255,255,255,.18);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 24px 60px rgba(0,0,0,.45);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+.gear{font-size:54px;color:#FFB340}.muted{color:#8B96AD;font-size:14px}h1{font-size:22px}</style></head>
+<body><div class="card"><div class="gear">⚙️</div><h1>系統維護中</h1><p>${msg}</p>${ends}
+<p class="muted">此頁會自動重試…</p></div>
+<script>setTimeout(()=>location.reload(),30000)</script></body></html>`;
+}
 
 const PROBE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
@@ -42,6 +62,12 @@ export default {
       return err("VALIDATE", "此服務唯讀", 405, rid);
     try {
       if (url.pathname === "/healthz") return json({ ok: true, service: "apps", time: new Date().toISOString() });
+      const maintCfg = await getMaintenance(env);
+      if (maintenanceActive(maintCfg) && maintCfg.contentMaintenance)
+        return new Response(maintenancePage(maintCfg), { status: 503, headers: {
+          "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+          "retry-after": String(retryAfterSeconds(maintCfg)),
+          "x-content-type-options": "nosniff" } });
       if (url.pathname === "/probe")
         return new Response(PROBE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/probe/manifest.json")

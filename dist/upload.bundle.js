@@ -524,46 +524,89 @@ function renderPage(nonce, config) {
 var PAGE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070A12">
 <title>HTML-to-App \u7BA1\u7406</title>
 <style nonce="__NONCE__">
-:root{--bg:#0B0E14;--panel:#131824;--panel2:#1A2130;--line:#232C3F;--text:#E8EDF7;--muted:#8B96AD;--accent:#4C8DFF;--danger:#FF5C5C;--ok:#3ECF8E;--warn:#FFB340}
+:root{--bg:#070A12;--line:rgba(255,255,255,.14);--text:#E8EDF7;--muted:#9AA7BF;--accent:#4C8DFF;--danger:#FF6B6B;--ok:#3ECF8E;--warn:#FFB340;
+--glass:rgba(255,255,255,.07);--glass-strong:rgba(20,26,40,.55);--card:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.04));
+--hi:inset 0 1px 0 rgba(255,255,255,.28);--shadow:0 18px 44px rgba(0,0,0,.42)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{margin:0;font-family:-apple-system,"PingFang TC",sans-serif;background:var(--bg);color:var(--text)}
-header{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:10px;padding:14px 16px;padding-top:calc(14px + env(safe-area-inset-top));background:rgba(11,14,20,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
-header h1{font-size:18px;margin:0}
+body{margin:0;font-family:-apple-system,"PingFang TC",sans-serif;background:var(--bg);color:var(--text);min-height:100dvh}
+.aurora{position:fixed;inset:-20%;z-index:-1;pointer-events:none;overflow:hidden}
+.aurora i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
+.aurora i:nth-child(1){width:55vw;height:55vw;left:-10vw;top:-14vw;background:#2B5CFF;animation:drift1 26s ease-in-out infinite alternate}
+.aurora i:nth-child(2){width:48vw;height:48vw;right:-14vw;top:22vh;background:#7A3CFF;animation:drift2 32s ease-in-out infinite alternate}
+.aurora i:nth-child(3){width:40vw;height:40vw;left:18vw;bottom:-18vw;background:#0E7C86;animation:drift1 38s ease-in-out infinite alternate-reverse}
+@keyframes drift1{to{transform:translate(6vw,4vh) scale(1.12)}}
+@keyframes drift2{to{transform:translate(-5vw,6vh) scale(.92)}}
+header{position:sticky;top:12px;z-index:20;display:flex;align-items:center;gap:10px;margin:calc(10px + env(safe-area-inset-top)) 14px 0;padding:13px 18px;border-radius:22px;
+background:var(--glass-strong);border:1px solid var(--line);box-shadow:var(--hi),var(--shadow);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+header h1{font-size:18px;margin:0;letter-spacing:.02em}
 header .who{margin-left:auto;color:var(--muted);font-size:13px}
-main{max-width:880px;margin:0 auto;padding:16px 16px 110px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
-input,select,textarea{width:100%;font-size:16px;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);margin:6px 0}
-label{font-size:13px;color:var(--muted);display:block;margin-top:10px}
-button{font-size:15px;padding:11px 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;width:100%}
-button.danger{color:var(--danger)}button.small{padding:7px 11px;font-size:13px;border-radius:9px}
+main{max-width:880px;margin:0 auto;padding:18px 16px 130px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:18px;margin-bottom:14px;box-shadow:var(--hi),0 10px 30px rgba(0,0,0,.3)}
+.card.glass{background:var(--glass-strong);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);box-shadow:var(--hi),var(--shadow)}
+.login-wrap{max-width:430px;margin:6vh auto 0}
+input,select,textarea{width:100%;font-size:16px;padding:13px 14px;border-radius:16px;border:1px solid var(--line);
+background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.05));color:var(--text);margin:6px 0;box-shadow:var(--hi);outline:none}
+input:focus,select:focus,textarea:focus{border-color:rgba(120,175,255,.8);box-shadow:var(--hi),0 0 0 3px rgba(76,141,255,.25)}
+label{font-size:13px;color:var(--muted);display:block;margin-top:12px}
+button{font-size:15px;padding:11px 16px;border-radius:16px;border:1px solid var(--line);
+background:linear-gradient(160deg,rgba(255,255,255,.13),rgba(255,255,255,.05));color:var(--text);cursor:pointer;box-shadow:var(--hi);
+transition:transform .16s ease,background .16s ease}
+button:active{transform:scale(.96)}
+button.primary{background:linear-gradient(160deg,rgba(110,168,255,.95),rgba(56,118,255,.9));border-color:rgba(160,200,255,.6);color:#fff;font-weight:700;width:100%;padding:14px}
+button.danger{color:var(--danger)}button.small{padding:8px 12px;font-size:13px;border-radius:12px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .muted{color:var(--muted);font-size:13px}.err{color:var(--danger);font-size:14px;min-height:20px}
-.ok{color:var(--ok)}a{color:var(--accent);word-break:break-all}
+.ok{color:var(--ok)}a{color:#8FBCFF;word-break:break-all}
 .proj{display:flex;gap:14px;align-items:center}
-.proj img{width:56px;height:56px;border-radius:14px;flex:0 0 auto;background:var(--panel2)}
+.proj img{width:56px;height:56px;border-radius:16px;flex:0 0 auto;background:rgba(255,255,255,.08);box-shadow:var(--hi)}
 .proj .grow{flex:1;min-width:0}.proj .title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.badge{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
-.badge.off{color:var(--warn);border-color:var(--warn)}
-nav.tabs{position:fixed;left:0;right:0;bottom:0;z-index:10;display:flex;background:rgba(19,24,36,.97);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-nav.tabs button{flex:1;background:none;border:none;color:var(--muted);padding:12px 4px;font-size:13px;border-radius:0}
-nav.tabs button.active{color:var(--accent);font-weight:700}
-#fab{position:fixed;right:18px;bottom:calc(84px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;background:var(--accent);color:#fff;font-size:28px;border:none;box-shadow:0 8px 24px rgba(76,141,255,.45);z-index:11}
-.gauge{height:12px;border-radius:999px;background:var(--panel2);overflow:hidden}
-.gauge>div{height:100%;background:linear-gradient(90deg,var(--accent),#7AB0FF);border-radius:999px}
+.badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:rgba(255,255,255,.06)}
+.badge.off{color:var(--warn);border-color:rgba(255,179,64,.55)}
+nav.tabs{position:fixed;left:14px;right:14px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:20;display:flex;gap:4px;padding:7px;border-radius:999px;
+background:var(--glass-strong);border:1px solid var(--line);box-shadow:var(--hi),var(--shadow);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+nav.tabs button{flex:1;background:none;border:none;box-shadow:none;color:var(--muted);padding:10px 2px;font-size:13px;border-radius:999px;white-space:nowrap}
+nav.tabs button.active{color:#fff;font-weight:700;background:linear-gradient(160deg,rgba(255,255,255,.24),rgba(255,255,255,.1));box-shadow:var(--hi)}
+#fab{position:fixed;right:18px;bottom:calc(96px + env(safe-area-inset-bottom));width:60px;height:60px;border-radius:50%;z-index:21;
+background:linear-gradient(160deg,rgba(140,190,255,.85),rgba(56,118,255,.75));color:#fff;font-size:30px;border:1px solid rgba(190,220,255,.7);
+box-shadow:var(--hi),0 14px 34px rgba(56,118,255,.5);-webkit-backdrop-filter:blur(14px) saturate(180%);backdrop-filter:blur(14px) saturate(180%)}
+.gauge{height:12px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.4)}
+.gauge>div{height:100%;background:linear-gradient(90deg,var(--accent),#9CC4FF);border-radius:999px}
 .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
-.stat{background:var(--panel2);border-radius:14px;padding:14px}.stat b{font-size:22px;display:block}
+.stat{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.04));border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:var(--hi)}
+.stat b{font-size:22px;display:block}
 .timeline{border-left:2px solid var(--line);margin-left:8px;padding-left:18px}
 .timeline .ver{position:relative;padding:10px 0}
-.timeline .ver::before{content:"";position:absolute;left:-25px;top:16px;width:12px;height:12px;border-radius:50%;background:var(--panel2);border:2px solid var(--muted)}
+.timeline .ver::before{content:"";position:absolute;left:-25px;top:16px;width:12px;height:12px;border-radius:50%;background:#1A2130;border:2px solid var(--muted)}
 .timeline .ver.current::before{background:var(--accent);border-color:var(--accent)}
 h2{font-size:17px;margin:4px 0 12px}h3{font-size:15px;margin:16px 0 8px}
-@media(min-width:760px){nav.tabs{left:50%;transform:translateX(-50%);max-width:880px;border:1px solid var(--line);border-bottom:none;border-radius:16px 16px 0 0}}
+.banner{margin:12px 14px 0;padding:12px 16px;border-radius:18px;color:#FFD9A0;font-size:14px;
+background:rgba(255,179,64,.14);border:1px solid rgba(255,179,64,.45);box-shadow:var(--hi);
+-webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%)}
+.maint-wrap{max-width:440px;margin:8vh auto 0;text-align:center}
+.maint-gear{font-size:56px;color:var(--warn);line-height:1.1}
+.switch-row{display:flex;align-items:center;gap:10px;margin:12px 0}
+.switch-row input{width:auto;margin:0;transform:scale(1.35)}
+@media(min-width:760px){nav.tabs{left:50%;right:auto;transform:translateX(-50%);width:min(880px,calc(100% - 28px))}}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+header,nav.tabs,.card.glass,.banner{background:rgba(17,22,34,.97)}
+}
+@media(prefers-reduced-transparency:reduce){
+header,nav.tabs,.card,.card.glass,.banner,input,select,textarea,button{background:#131926;-webkit-backdrop-filter:none;backdrop-filter:none}
+.aurora{display:none}
+}
+@media(prefers-reduced-motion:reduce){
+.aurora i{animation:none}button{transition:none}
+}
 </style></head>
 <body>
+<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><h1>HTML-to-App</h1><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
+<div id="banner"></div>
 <main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
 <button id="fab" hidden aria-label="\u4E0A\u50B3\u65B0\u5C08\u6848">\uFF0B</button>
@@ -595,9 +638,20 @@ const apiJson = (path, method, body) => api(path, { method, headers: { "content-
 const fmtBytes = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(2) + " MB";
 const fmtTime = (s) => s ? new Date(s).toLocaleString("zh-TW", { hour12: false }) : "-";
 
+let maint = null;
 async function boot() {
+  const status = await api("/api/bootstrap-status").catch(() => ({}));
+  maint = status.maintenance || null;
   try { me = (await api("/api/me")).principal; }
-  catch { return renderLogin(); }
+  catch {
+    if (maint && maint.active && !status.needsSetup) return renderMaintenance();
+    return renderLogin(status);
+  }
+  if (maint && maint.active && me.role !== "admin") return renderMaintenance();
+  if (maint && maint.active && me.role === "admin") {
+    const b = el("div", "banner", "\u26A0\uFE0F \u7DAD\u8B77\u6A21\u5F0F\u958B\u555F\u4E2D\uFF1A\u4E00\u822C\u4F7F\u7528\u8005\u76EE\u524D\u7121\u6CD5\u5B58\u53D6\u5F8C\u53F0\uFF0C\u8A18\u5F97\u7DAD\u8B77\u5B8C\u5230\u7E3D\u89BD\u95DC\u9589\u3002");
+    document.getElementById("banner").replaceChildren(b);
+  }
   document.getElementById("who").textContent = me.username;
   const badge = document.getElementById("role-badge");
   badge.hidden = false; badge.textContent = me.legacy ? "\u820A\u5BC6\u78BC" : me.role;
@@ -626,10 +680,10 @@ function showTab(id) {
 }
 
 // ---------- \u767B\u5165 / \u521D\u59CB\u8A2D\u5B9A ----------
-async function renderLogin() {
+async function renderLogin(status) {
   tabsEl.hidden = true; fab.hidden = true;
-  const status = await api("/api/bootstrap-status").catch(() => ({}));
-  const card = el("div", "card");
+  status = status || await api("/api/bootstrap-status").catch(() => ({}));
+  const card = el("div", "card glass login-wrap");
   if (status.needsSetup) {
     card.append(el("h2", "", "\u5EFA\u7ACB\u7B2C\u4E00\u500B\u7BA1\u7406\u54E1\u5E33\u865F"),
       el("p", "muted", "\u7528\u73FE\u6709\u4E0A\u50B3\u5BC6\u78BC\u9A57\u8B49\u8EAB\u5206\uFF0C\u5EFA\u7ACB\u5F8C\u5373\u4EE5\u5E33\u865F\u5BC6\u78BC\u767B\u5165\u3002\u5E33\u865F\u53EA\u80FD\u7531\u7BA1\u7406\u54E1\u5728\u5F8C\u53F0\u65B0\u589E\uFF0C\u4E0D\u958B\u653E\u8A3B\u518A\u3002"));
@@ -848,7 +902,7 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   auditCard.append(el("h2", "", "\u6700\u8FD1\u6D3B\u52D5"),
     ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " \xB7 " + e.actor + " \xB7 " + e.action)) : [el("p", "muted", "\u5C1A\u7121\u7D00\u9304")]));
-  app.replaceChildren(card, auditCard);
+  app.replaceChildren(card, await maintenanceCard(), auditCard);
 }
 
 // ---------- \u5E33\u865F\u7BA1\u7406 ----------
@@ -927,9 +981,107 @@ function renderSettings(notice) {
   app.replaceChildren(card);
 }
 
+// ---------- \u7DAD\u8B77\u6A21\u5F0F ----------
+function renderMaintenance() {
+  tabsEl.hidden = true; fab.hidden = true;
+  const card = el("div", "card glass maint-wrap");
+  card.append(el("div", "maint-gear", "\u2699\uFE0F"), el("h2", "", "\u7CFB\u7D71\u7DAD\u8B77\u4E2D"),
+    el("p", "", (maint && maint.message) || "\u7CFB\u7D71\u7DAD\u8B77\u4E2D\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66"),
+    el("p", "muted", maint && maint.endsAt ? "\u9810\u8A08\u6062\u5FA9\uFF1A" + fmtTime(maint.endsAt) : "\u6062\u5FA9\u6642\u9593\u672A\u5B9A"),
+    el("p", "muted", maint && maint.contentMaintenance
+      ? "\u5F71\u97FF\u7BC4\u570D\uFF1A\u5F8C\u53F0\u8207\u5DF2\u767C\u5E03 App \u66AB\u6642\u7121\u6CD5\u958B\u555F" : "\u5F71\u97FF\u7BC4\u570D\uFF1A\u5F8C\u53F0\u66AB\u6642\u7121\u6CD5\u4F7F\u7528\uFF0C\u5DF2\u767C\u5E03 App \u4E0D\u53D7\u5F71\u97FF"),
+    el("p", "muted", "\u6B64\u9801\u6703\u81EA\u52D5\u91CD\u8A66\u2026"));
+  const retry = btn("\u7ACB\u5373\u91CD\u8A66", "primary", () => location.reload());
+  const adminLogin = btn("\u7BA1\u7406\u54E1\u767B\u5165", "small", () => renderLogin());
+  card.append(retry, el("p", ""), adminLogin);
+  app.replaceChildren(card);
+  setTimeout(() => location.reload(), 30000);
+}
+
+async function maintenanceCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "\u7CFB\u7D71\u7DAD\u8B77\u6A21\u5F0F"));
+  let cfg;
+  try { cfg = (await api("/api/admin/maintenance")).maintenance; }
+  catch (e) { card.append(el("p", "err", e.message)); return card; }
+  const errBox = el("div", "err"); const okBox = el("div", "ok");
+  const mkSwitch = (label, checked) => {
+    const row = el("div", "switch-row");
+    const box = el("input"); box.type = "checkbox"; box.checked = !!checked;
+    row.append(box, el("span", "", label));
+    return { row, box };
+  };
+  const sw = mkSwitch("\u958B\u555F\u7DAD\u8B77\u6A21\u5F0F\uFF08\u4E00\u822C\u4F7F\u7528\u8005\u770B\u5230\u7DAD\u8B77\u756B\u9762\uFF0CAPI \u56DE 503\uFF09", cfg.enabled);
+  const swContent = mkSwitch("\u540C\u6642\u66AB\u505C\u5DF2\u767C\u5E03 App\uFF08\u5167\u5BB9\u7AEF\u4E5F\u986F\u793A\u7DAD\u8B77\u9801\uFF09", cfg.contentMaintenance);
+  const msg = el("textarea"); msg.rows = 2; msg.maxLength = 500;
+  msg.placeholder = "\u7DAD\u8B77\u8A0A\u606F\uFF08\u986F\u793A\u5728\u7DAD\u8B77\u756B\u9762\uFF09"; msg.value = cfg.message || "";
+  const starts = el("input"); starts.type = "datetime-local";
+  const ends = el("input"); ends.type = "datetime-local";
+  const toLocal = (iso) => iso ? new Date(new Date(iso).getTime() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  starts.value = toLocal(cfg.startsAt); ends.value = toLocal(cfg.endsAt);
+  card.append(sw.row, swContent.row, el("label", "", "\u7DAD\u8B77\u8A0A\u606F"), msg,
+    el("label", "", "\u6392\u7A0B\u958B\u59CB\uFF08\u9078\u586B\uFF0C\u7559\u7A7A\u7ACB\u5373\uFF09"), starts,
+    el("label", "", "\u9810\u8A08\u6062\u5FA9\uFF08\u9078\u586B\uFF09"), ends, errBox, okBox,
+    btn("\u5132\u5B58\u7DAD\u8B77\u8A2D\u5B9A", "primary", async () => {
+      try {
+        const d = await apiJson("/api/admin/maintenance", "PUT", {
+          enabled: sw.box.checked, contentMaintenance: swContent.box.checked,
+          message: msg.value.trim(),
+          startsAt: starts.value ? new Date(starts.value).toISOString() : null,
+          endsAt: ends.value ? new Date(ends.value).toISOString() : null,
+        });
+        okBox.textContent = d.active ? "\u5DF2\u5132\u5B58\uFF0C\u7DAD\u8B77\u6A21\u5F0F\u751F\u6548\u4E2D\uFF08\u7D04 60 \u79D2\u5168\u7403\u751F\u6548\uFF09" : "\u5DF2\u5132\u5B58\uFF0C\u7DAD\u8B77\u6A21\u5F0F\u672A\u751F\u6548";
+        errBox.textContent = "";
+      } catch (e) { errBox.textContent = e.message; }
+    }),
+    el("p", "muted", "\u7BA1\u7406\u54E1\u767B\u5165\u5F8C\u53EF\u7E5E\u904E\u7DAD\u8B77\u6A21\u5F0F\uFF1B\u958B\u95DC\u7D04 60 \u79D2\u5167\u5168\u7403\u751F\u6548\u3002"));
+  return card;
+}
+
 boot();
 <\/script>
 </body></html>`;
+
+// workers/maintenance.js
+var cache = null;
+async function getMaintenance(env) {
+  if (cache && Date.now() - cache.at < 1e4) return cache.cfg;
+  let cfg = null;
+  try {
+    const raw = await env.APPS_KV.get("maintenance:config");
+    if (raw) cfg = JSON.parse(raw);
+  } catch {
+    cfg = null;
+  }
+  cache = { at: Date.now(), cfg };
+  return cfg;
+}
+function clearMaintenanceCache() {
+  cache = null;
+}
+function maintenanceActive(cfg, now = Date.now()) {
+  if (!cfg || !cfg.enabled) return false;
+  if (cfg.startsAt && now < Date.parse(cfg.startsAt)) return false;
+  if (cfg.endsAt && now > Date.parse(cfg.endsAt)) return false;
+  return true;
+}
+function publicMaintenance(cfg) {
+  const active = maintenanceActive(cfg);
+  return {
+    active,
+    contentMaintenance: !!(active && cfg.contentMaintenance),
+    message: active ? cfg.message || "" : "",
+    startsAt: cfg ? cfg.startsAt || null : null,
+    endsAt: cfg ? cfg.endsAt || null : null
+  };
+}
+function retryAfterSeconds(cfg, now = Date.now()) {
+  if (cfg && cfg.endsAt) {
+    const s = Math.ceil((Date.parse(cfg.endsAt) - now) / 1e3);
+    if (s > 0) return Math.min(s, 3600);
+  }
+  return 300;
+}
 
 // workers/upload.js
 var appsOrigin = (env) => env.APPS_ORIGIN || "";
@@ -1052,12 +1204,36 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.2.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.3.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
         const names = await listUsernames(env);
-        return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: legacyEnabled(env) });
+        return json({
+          ok: true,
+          needsSetup: names.length === 0,
+          legacyEnabled: legacyEnabled(env),
+          maintenance: publicMaintenance(await getMaintenance(env))
+        });
+      }
+      const maintCfg = await getMaintenance(env);
+      if (maintenanceActive(maintCfg) && !["/", "/admin", "/api/login", "/login", "/api/logout", "/api/setup"].includes(path)) {
+        const auth = await requireAuth(req, env, rid);
+        if (!auth.principal || auth.principal.role !== "admin") {
+          return json(
+            {
+              ok: false,
+              error: {
+                code: "MAINTENANCE",
+                message: maintCfg.message || "\u7CFB\u7D71\u7DAD\u8B77\u4E2D\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66",
+                requestId: rid
+              },
+              maintenance: publicMaintenance(maintCfg)
+            },
+            503,
+            { "retry-after": String(retryAfterSeconds(maintCfg)) }
+          );
+        }
       }
       if (path === "/api/setup" && req.method === "POST") {
         if (!csrfOk(req)) return err("CSRF", "\u7F3A\u5C11\u5B89\u5168\u6A19\u982D\u6216\u4F86\u6E90\u4E0D\u7B26", 403, rid);
@@ -1250,6 +1426,38 @@ var upload_default = {
         );
         if (auth.response) return auth.response;
         const p = auth.principal;
+        if (path === "/api/admin/maintenance" && req.method === "GET")
+          return json({
+            ok: true,
+            maintenance: await getMaintenance(env) || { enabled: false },
+            active: maintenanceActive(await getMaintenance(env))
+          });
+        if (path === "/api/admin/maintenance" && req.method === "PUT") {
+          const body = await readJson(req);
+          const startsAt = body.startsAt || null, endsAt = body.endsAt || null;
+          if (startsAt && isNaN(Date.parse(startsAt)) || endsAt && isNaN(Date.parse(endsAt)))
+            return err("VALIDATE", "\u6392\u7A0B\u6642\u9593\u683C\u5F0F\u4E0D\u7B26", 400, rid);
+          if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt))
+            return err("VALIDATE", "\u7D50\u675F\u6642\u9593\u5FC5\u9808\u665A\u65BC\u958B\u59CB\u6642\u9593", 400, rid);
+          const cfg = {
+            enabled: !!body.enabled,
+            contentMaintenance: !!body.contentMaintenance,
+            message: String(body.message || "").slice(0, 500),
+            startsAt,
+            endsAt,
+            updatedBy: p.username,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          await env.APPS_KV.put("maintenance:config", JSON.stringify(cfg));
+          clearMaintenanceCache();
+          await audit(
+            env,
+            p.username,
+            "maintenance.update",
+            { enabled: cfg.enabled, contentMaintenance: cfg.contentMaintenance }
+          );
+          return json({ ok: true, maintenance: cfg, active: maintenanceActive(cfg) });
+        }
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });
         if (path === "/api/admin/audit" && req.method === "GET") {

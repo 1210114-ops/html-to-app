@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.2.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.3.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -58,7 +58,7 @@ const pageText = await page.text();
 const csp = page.headers.get("content-security-policy") || "";
 check("CSP nonce, no unsafe-inline", csp.includes("nonce-") && !csp.includes("unsafe-inline"));
 check("page has no innerHTML", !pageText.includes("innerHTML"));
-check("page visual spec colors", pageText.includes("#0B0E14") && pageText.includes("#4C8DFF"));
+check("page visual spec colors", pageText.includes("#070A12") && pageText.includes("#4C8DFF"));
 check("admin page served", (await upload.fetch(new Request("https://u/admin"), env)).status === 200);
 
 // --- bootstrap / setup ---
@@ -290,6 +290,51 @@ check("delete bob", (await upload.fetch(new Request("https://u/api/admin/users/b
   { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env)).status === 200);
 check("deleted user cannot login", (await post("/api/login",
   { username: "bob", password: "bob-pass-12345" })).status === 401);
+
+
+// --- maintenance mode + glass UI ---
+check("glass UI markers", pageText.includes("backdrop-filter:blur(22px) saturate(180%)")
+  && pageText.includes("prefers-reduced-transparency") && pageText.includes('content="#070A12"')
+  && pageText.includes("nav.tabs{position:fixed;left:14px"));
+const putMaint = (body, cookie) => upload.fetch(new Request("https://u/api/admin/maintenance", {
+  method: "PUT", headers: { ...H, "content-type": "application/json", cookie },
+  body: JSON.stringify(body) }), env);
+check("user cannot set maintenance", (await putMaint({ enabled: true }, aliceCookie3)).status === 403);
+check("admin enables maintenance", (await putMaint(
+  { enabled: true, message: "升級中 <script>alert(1)</script>", endsAt: new Date(Date.now() + 3600000).toISOString() },
+  adminCookie)).status === 200);
+const bootMaint = await (await get("/api/bootstrap-status")).json();
+check("bootstrap reports maintenance", bootMaint.maintenance.active === true
+  && bootMaint.maintenance.contentMaintenance === false);
+check("healthz still 200 in maintenance",
+  (await upload.fetch(new Request("https://u/healthz"), env)).status === 200);
+const maintRes = await get("/api/projects", aliceCookie3);
+check("non-admin API 503 in maintenance", maintRes.status === 503
+  && maintRes.headers.get("retry-after") !== null
+  && (await maintRes.json()).error.code === "MAINTENANCE");
+check("unauthenticated API 503 in maintenance", (await get("/api/projects")).status === 503);
+check("admin bypasses maintenance", (await get("/api/projects", adminCookie)).status === 200);
+check("page still served in maintenance",
+  (await upload.fetch(new Request("https://u/"), env)).status === 200);
+check("content unaffected by default",
+  (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
+check("admin login works in maintenance",
+  (await post("/api/login", { username: "alice", password: "alice-new-pass-1" })).status === 200);
+await putMaint({ enabled: true, contentMaintenance: true, message: "升級中 <b>x</b>" }, adminCookie);
+const contentMaint = await apps.fetch(new Request(`https://a/a/${pid}`), env);
+const contentMaintText = await contentMaint.text();
+check("content maintenance 503 + escaped message", contentMaint.status === 503
+  && contentMaintText.includes("系統維護中") && !contentMaintText.includes("<b>x</b>"));
+await putMaint({ enabled: true, startsAt: new Date(Date.now() + 3600000).toISOString() }, adminCookie);
+check("scheduled future maintenance not active", (await get("/api/projects", aliceCookie3)).status === 200);
+check("invalid schedule rejected", (await putMaint(
+  { enabled: true, startsAt: "2026-12-19T10:00:00Z", endsAt: "2026-12-19T09:00:00Z" },
+  adminCookie)).status === 400);
+await putMaint({ enabled: false }, adminCookie);
+check("maintenance off restores access", (await get("/api/projects", aliceCookie3)).status === 200
+  && (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
+const audit2 = await (await get("/api/admin/audit", adminCookie)).json();
+check("maintenance audited", audit2.events.some((e) => e.action === "maintenance.update"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -62,7 +62,52 @@ function manifestFor(id, title, hasIcon = false) {
 // workers/icon.js
 var ICON_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAABRklEQVR42u3SsREAAAQAMYxteRbQ6pIR/j6jJ+BSEmAOzIE5MAfmwByYA3NgDswB5sAcmANzYA7MgTkwB+bAHGAOzIE5MAfmwByYA3NgDswB5sAcmANzYA7MgTkwB+bAHJgDzIE5MAfmwByYA3NgDsyBOcAcmANzYA7MgTkwB+bAHJgDzIE5MAfmwByYA3NgDsyBOTAHmANzYA7MgTkwB+bAHJgDc4A5MAfmwByYA3NgDsyBOTAHmANzYA7MgTkwB+bAHJgDc2AOMAfmwByYA3NgDsyBOTAH5gBzYA7MgTkwB+bAHJgDc2AOMAfmwByYA3NgDsyBOTAH5sAcYA7MgTkwB+bAHJgDc2AOzAHmwByYA3NgDsyBOTAH5sAcYA7MgTkwB+bAHJgDc2AOzIE5wByYA3NgDsyBOTAH5sAcmAPMgTkwB18WTpoC4VwYOFMAAAAASUVORK5CYII=";
 
+// workers/maintenance.js
+var cache = null;
+async function getMaintenance(env) {
+  if (cache && Date.now() - cache.at < 1e4) return cache.cfg;
+  let cfg = null;
+  try {
+    const raw = await env.APPS_KV.get("maintenance:config");
+    if (raw) cfg = JSON.parse(raw);
+  } catch {
+    cfg = null;
+  }
+  cache = { at: Date.now(), cfg };
+  return cfg;
+}
+function maintenanceActive(cfg, now = Date.now()) {
+  if (!cfg || !cfg.enabled) return false;
+  if (cfg.startsAt && now < Date.parse(cfg.startsAt)) return false;
+  if (cfg.endsAt && now > Date.parse(cfg.endsAt)) return false;
+  return true;
+}
+function retryAfterSeconds(cfg, now = Date.now()) {
+  if (cfg && cfg.endsAt) {
+    const s = Math.ceil((Date.parse(cfg.endsAt) - now) / 1e3);
+    if (s > 0) return Math.min(s, 3600);
+  }
+  return 300;
+}
+
 // workers/apps.js
+var esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+function maintenancePage(cfg) {
+  const msg = esc(cfg.message || "\u7CFB\u7D71\u7DAD\u8B77\u4E2D\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66");
+  const ends = cfg.endsAt ? `<p class="muted">\u9810\u8A08\u6062\u5FA9\uFF1A${esc(new Date(cfg.endsAt).toLocaleString("zh-TW", { hour12: false }))}</p>` : "";
+  return `<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070A12"><title>\u7CFB\u7D71\u7DAD\u8B77\u4E2D</title>
+<style>body{margin:0;min-height:100dvh;display:grid;place-items:center;font-family:-apple-system,"PingFang TC",sans-serif;
+background:radial-gradient(60% 50% at 20% 10%,rgba(76,141,255,.35),transparent),radial-gradient(50% 40% at 85% 90%,rgba(150,90,255,.3),transparent),#070A12;color:#E8EDF7;padding:24px}
+.card{max-width:420px;width:100%;text-align:center;padding:36px 28px;border-radius:28px;background:rgba(255,255,255,.08);
+border:1px solid rgba(255,255,255,.18);box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 24px 60px rgba(0,0,0,.45);
+-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%)}
+.gear{font-size:54px;color:#FFB340}.muted{color:#8B96AD;font-size:14px}h1{font-size:22px}</style></head>
+<body><div class="card"><div class="gear">\u2699\uFE0F</div><h1>\u7CFB\u7D71\u7DAD\u8B77\u4E2D</h1><p>${msg}</p>${ends}
+<p class="muted">\u6B64\u9801\u6703\u81EA\u52D5\u91CD\u8A66\u2026</p></div>
+<script>setTimeout(()=>location.reload(),30000)<\/script></body></html>`;
+}
 var PROBE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -105,6 +150,14 @@ var apps_default = {
       return err("VALIDATE", "\u6B64\u670D\u52D9\u552F\u8B80", 405, rid);
     try {
       if (url.pathname === "/healthz") return json({ ok: true, service: "apps", time: (/* @__PURE__ */ new Date()).toISOString() });
+      const maintCfg = await getMaintenance(env);
+      if (maintenanceActive(maintCfg) && maintCfg.contentMaintenance)
+        return new Response(maintenancePage(maintCfg), { status: 503, headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "retry-after": String(retryAfterSeconds(maintCfg)),
+          "x-content-type-options": "nosniff"
+        } });
       if (url.pathname === "/probe")
         return new Response(PROBE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });
       if (url.pathname === "/probe/manifest.json")

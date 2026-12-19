@@ -31,6 +31,7 @@ with its own icon, name, and fullscreen standalone display.
 
 Key design decisions:
 
+- **Maintenance mode** with a glass maintenance screen, custom message and schedule; published apps stay up unless you also pause content.
 - **Dual origin isolation.** Uploaded HTML contains arbitrary JavaScript. Serving it
   from the same origin as the upload page would let it read the upload credential and
   call the upload/delete APIs (stored XSS by design). Two `workers.dev` subdomains are

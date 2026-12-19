@@ -16,6 +16,8 @@ import {
   publishVersion, rollbackVersion, deleteProject, listProjects, storageStats,
 } from "./projects.js";
 import { renderPage } from "./ui.js";
+import { getMaintenance, clearMaintenanceCache, maintenanceActive,
+  publicMaintenance, retryAfterSeconds } from "./maintenance.js";
 
 const appsOrigin = (env) => env.APPS_ORIGIN || "";
 
@@ -118,13 +120,28 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.2.0", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.3.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
       if (path === "/api/bootstrap-status" && req.method === "GET") {
         const names = await listUsernames(env);
-        return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: legacyEnabled(env) });
+        return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: legacyEnabled(env),
+          maintenance: publicMaintenance(await getMaintenance(env)) });
+      }
+
+      // Maintenance gate: non-admin API access gets 503; admins bypass.
+      // Page, healthz, bootstrap-status and login stay reachable.
+      const maintCfg = await getMaintenance(env);
+      if (maintenanceActive(maintCfg) &&
+          !["/", "/admin", "/api/login", "/login", "/api/logout", "/api/setup"].includes(path)) {
+        const auth = await requireAuth(req, env, rid);
+        if (!auth.principal || auth.principal.role !== "admin") {
+          return json({ ok: false, error: { code: "MAINTENANCE",
+            message: maintCfg.message || "系統維護中，請稍後再試", requestId: rid },
+            maintenance: publicMaintenance(maintCfg) }, 503,
+            { "retry-after": String(retryAfterSeconds(maintCfg)) });
+        }
       }
 
       // First admin: only when no accounts exist, gated by the legacy password.
@@ -300,6 +317,30 @@ export default {
           { role: "admin", mutation: req.method !== "GET" });
         if (auth.response) return auth.response;
         const p = auth.principal;
+
+        if (path === "/api/admin/maintenance" && req.method === "GET")
+          return json({ ok: true, maintenance: await getMaintenance(env) || { enabled: false },
+            active: maintenanceActive(await getMaintenance(env)) });
+        if (path === "/api/admin/maintenance" && req.method === "PUT") {
+          const body = await readJson(req);
+          const startsAt = body.startsAt || null, endsAt = body.endsAt || null;
+          if ((startsAt && isNaN(Date.parse(startsAt))) || (endsAt && isNaN(Date.parse(endsAt))))
+            return err("VALIDATE", "排程時間格式不符", 400, rid);
+          if (startsAt && endsAt && Date.parse(endsAt) <= Date.parse(startsAt))
+            return err("VALIDATE", "結束時間必須晚於開始時間", 400, rid);
+          const cfg = {
+            enabled: !!body.enabled,
+            contentMaintenance: !!body.contentMaintenance,
+            message: String(body.message || "").slice(0, 500),
+            startsAt, endsAt,
+            updatedBy: p.username, updatedAt: new Date().toISOString(),
+          };
+          await env.APPS_KV.put("maintenance:config", JSON.stringify(cfg));
+          clearMaintenanceCache();
+          await audit(env, p.username, "maintenance.update",
+            { enabled: cfg.enabled, contentMaintenance: cfg.contentMaintenance });
+          return json({ ok: true, maintenance: cfg, active: maintenanceActive(cfg) });
+        }
 
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });
