@@ -1138,6 +1138,7 @@ async function noticeCard() {
           startsAt: starts.value ? new Date(starts.value).toISOString() : null,
         });
         msg.textContent = "已儲存，使用者下次登入將看到彈窗（已讀者因版本更新會再看到）。";
+        showToast("✅ 登入通知已儲存");
       } catch (e) { msg.textContent = e.message; }
     }),
     btn("預覽", "small", () => showNotice({ title: title.value || "（標題）",
