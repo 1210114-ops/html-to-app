@@ -67,6 +67,12 @@ export async function listUsernames(env) {
 }
 export async function saveUser(env, user) {
   await env.APPS_KV.put(`user:${user.username}`, JSON.stringify(user));
+  if (env.DB) { // D1 shadow dual-write (migration phase; KV remains source of truth)
+    const { pw, ...safe } = user;
+    try { await env.DB.prepare("INSERT OR REPLACE INTO users VALUES (?,?,?,?,?)")
+      .bind(user.username, user.role, user.disabled ? 1 : 0, user.lastLoginAt || null,
+        JSON.stringify(safe)).run(); } catch {}
+  }
 }
 export async function removeUser(env, username) {
   await env.APPS_KV.delete(`user:${username}`);
