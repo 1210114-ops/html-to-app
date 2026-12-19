@@ -57,13 +57,17 @@ export default {
       if (!metaRaw) return err("VALIDATE", "連結不存在", 404, rid);
       const meta = JSON.parse(metaRaw);
       if (meta.deleted) return err("VALIDATE", "連結已刪除", 410, rid);
-      if (sub === "/manifest.json") return json(manifestFor(id, meta.title, !!meta.icon));
+      if (meta.disabled) return err("VALIDATE", "連結已停用", 410, rid);
+      const cur = meta.versions ? meta.versions.find((v) => v.v === meta.currentVersion) : null;
+      const hasIcon = cur ? !!cur.iconSha : !!meta.icon;
+      if (sub === "/manifest.json") return json(manifestFor(id, meta.title, hasIcon));
       if (sub === "/icon.png" || sub === "/icon-512.png") {
-        if (meta.icon) {
-          const key = sub === "/icon.png" ? `icon180:${id}` : `icon512:${id}`;
+        if (hasIcon) {
+          const kind = sub === "/icon.png" ? "icon180" : "icon512";
+          const key = cur && cur.iconVersion ? `${kind}:${id}:v${cur.iconVersion}` : `${kind}:${id}`;
           const buf = await env.APPS_KV.get(key, "arrayBuffer");
           if (!buf) return err("STORE", "圖標暫時不可用，請稍後再試", 503, rid);
-          const etag = `"icon-${(meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
+          const etag = `"icon-${((cur && cur.iconSha) || meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
           if (req.headers.get("if-none-match") === etag)
             return new Response(null, { status: 304, headers: { etag } });
           return new Response(buf, { headers: { ...ICON_HEADERS, etag } });
@@ -71,9 +75,9 @@ export default {
         if (sub === "/icon-512.png") return err("VALIDATE", "路徑不存在", 404, rid);
         return iconResponse();
       }
-      const html = await env.APPS_KV.get(`html:${id}`);
+      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
       if (!html) return err("STORE", "內容暫時不可用，請稍後再試", 503, rid);
-      const etag = `"${meta.sha256.slice(0, 16)}-v2"`;
+      const etag = `"${((cur && cur.sha256) || meta.sha256).slice(0, 16)}-v${meta.currentVersion || 1}"`;
       if (req.headers.get("if-none-match") === etag)
         return new Response(null, { status: 304, headers: { etag } });
       return new Response(injectMeta(html, { id, title: meta.title }), {
