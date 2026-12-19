@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.3.0 — 2026-12-19
+## 2.3.1 — 2026-12-19
 
 - Login notice popup: admin-configurable title/body/effective time under
   the maintenance card, glass modal on login, per-user read tracking

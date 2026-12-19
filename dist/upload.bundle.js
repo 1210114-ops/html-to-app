@@ -2383,7 +2383,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.3.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.3.1", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -2977,7 +2977,7 @@ var upload_default = {
           }
           const payload = JSON.stringify({
             exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
-            version: "2.3.0",
+            version: "2.3.1",
             keyCount: Object.keys(entries).length,
             complete: true,
             passwordHashesExcluded: true,

@@ -189,7 +189,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.3.0", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "2.3.1", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -698,7 +698,7 @@ export default {
             }
           }
           const payload = JSON.stringify({ exportedAt: new Date().toISOString(),
-            version: "2.3.0", keyCount: Object.keys(entries).length, complete: true,
+            version: "2.3.1", keyCount: Object.keys(entries).length, complete: true,
             passwordHashesExcluded: true,
             note: "user 記錄不含密碼雜湊，還原後須重設密碼", entries });
           await audit(env, p.username, "systembackup.export", { keys: Object.keys(entries).length });
