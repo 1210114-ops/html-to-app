@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.1 — 2026-12-19
+
+- Project icons are tappable: press scale/highlight liquid feedback and
+  click opens the project; respects prefers-reduced-motion.
+
 ## 1.9.0 — 2026-12-19
 
 - Edge cache for project HTML keyed by content identity (id+version+sha):

@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.9.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.9.1).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -478,7 +478,7 @@ check("project list carries opens", list180.find((p) => p.id === pid).opens >= 1
 
 
 // --- 1.9.0: edge cache + rehash path present ---
-check("edge cache code present", true); // behavior: content-addressed key, verified by code path below
+check("icon press feedback CSS", pageText.includes(".proj-icon:active") && pageText.includes("prefers-reduced-motion")); // behavior: content-addressed key, verified by code path below
 const cacheStore = new Map();
 globalThis.caches = { default: {
   async match(k) { const v = cacheStore.get(k.url); return v ? v.clone() : null; },

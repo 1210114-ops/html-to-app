@@ -46,6 +46,10 @@ button.danger{color:var(--danger)}button.small{padding:8px 12px;font-size:13px;b
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .muted{color:var(--muted);font-size:13px}.err{color:var(--danger);font-size:14px;min-height:20px}
 .ok{color:var(--ok)}a{color:#8FBCFF;word-break:break-all}
+.proj-icon{cursor:pointer;transition:transform .18s cubic-bezier(.34,1.56,.64,1),filter .18s,box-shadow .18s;-webkit-tap-highlight-color:transparent}
+.proj-icon:active{transform:scale(.88);filter:brightness(1.35) saturate(1.3);box-shadow:0 0 0 4px rgba(76,141,255,.45),0 6px 18px rgba(76,141,255,.5)}
+@media (hover:hover){.proj-icon:hover{transform:scale(1.06)}}
+@media (prefers-reduced-motion:reduce){.proj-icon{transition:none}.proj-icon:active,.proj-icon:hover{transform:none}}
 .proj{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .proj img{width:56px;height:56px;border-radius:16px;flex:0 0 auto;background:rgba(255,255,255,.08);box-shadow:var(--hi)}
 .proj .grow{flex:1 1 180px;min-width:0}
@@ -252,7 +256,9 @@ async function renderProjects() {
 }
 function projectCard(p) {
   const card = el("div", "card proj");
-  const img = el("img"); img.src = p.iconUrl; img.alt = "";
+  const img = el("img", "proj-icon"); img.src = p.iconUrl; img.alt = "";
+  img.title = "開啟專案";
+  img.onclick = () => window.open(p.url, "_blank");
   const grow = el("div", "grow");
   const titleRow = el("div", "row");
   titleRow.append(el("span", "title", (p.pinned ? "📌 " : "") + p.title));
@@ -286,7 +292,9 @@ async function renderDetail(p) {
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const proj = d.project;
   const head = el("div", "card");
-  const img = el("img"); img.src = proj.iconUrl; img.width = 56; img.height = 56; img.style.borderRadius = "14px";
+  const img = el("img", "proj-icon"); img.src = proj.iconUrl; img.width = 56; img.height = 56; img.style.borderRadius = "14px";
+  img.title = "開啟專案";
+  img.onclick = () => window.open(proj.url, "_blank");
   const link = el("a", "", proj.url); link.href = proj.url; link.target = "_blank";
   const errBox = el("div", "err");
   const titleInput = el("input"); titleInput.value = proj.title;
