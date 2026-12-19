@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0 — 2026-12-19
+
+- Search upgrade: tag filter chips, clear button, result count, empty state.
+- Add-to-home-screen guide with step-by-step iOS instructions.
+- Long-press project cards for an action sheet (open/copy/QR/download/
+  home-screen/pin/settings/delete), scroll-safe, reduced-motion aware.
+- Light liquid-glass theme with toggle in Settings, persisted, defaults to
+  system preference, theme-color synced.
+- Tests: 151 passing.
+
 ## 1.9.1 — 2026-12-19
 
 - Project icons are tappable: press scale/highlight liquid feedback and

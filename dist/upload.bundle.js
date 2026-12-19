@@ -649,6 +649,21 @@ header,nav.tabs,.card,.card.glass,.banner,input,select,textarea,button{backgroun
 @media(prefers-reduced-motion:reduce){
 .aurora i{animation:none}button{transition:none}
 }
+.chip-row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{border-radius:999px}
+.chip-on{background:linear-gradient(135deg,#4C8DFF,#7C5CFF);color:#fff}
+.guide-step{text-align:left;margin:8px 4px}
+.pressing{transform:scale(.985);filter:brightness(1.12)}
+.sheet-overlay{align-items:end;padding:0}
+.sheet{max-width:520px;width:100%;border-radius:28px 28px 0 0;text-align:center;animation:sheet-up .28s cubic-bezier(.34,1.3,.64,1)}
+@keyframes sheet-up{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+.sheet-item{display:block;width:100%;margin:8px 0;padding:14px;border-radius:16px}
+@media (prefers-reduced-motion:reduce){.sheet{animation:none}.pressing{transform:none}}
+html[data-theme="light"]{--bg:#EEF2F9;--line:rgba(20,30,60,.14);--text:#14203C;--muted:#5B6B8C}
+html[data-theme="light"] body{background:radial-gradient(60% 50% at 20% 10%,rgba(76,141,255,.28),transparent),radial-gradient(50% 40% at 85% 90%,rgba(150,90,255,.22),transparent),radial-gradient(40% 40% at 70% 20%,rgba(0,200,180,.18),transparent),#EEF2F9}
+html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(255,255,255,.8);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 12px 32px rgba(30,50,100,.14)}
+html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:rgba(255,255,255,.7);color:var(--text)}
+html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255,255,255,.55)}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -686,7 +701,20 @@ const fmtBytes = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1
 const fmtTime = (s) => s ? new Date(s).toLocaleString("zh-TW", { hour12: false }) : "-";
 
 let maint = null;
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = t === "light" ? "#EEF2F9" : "#070A12";
+  try { localStorage.setItem("hta-theme", t); } catch {}
+}
+function initTheme() {
+  let t = null;
+  try { t = localStorage.getItem("hta-theme"); } catch {}
+  if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  applyTheme(t);
+}
 async function boot() {
+  initTheme();
   const status = await api("/api/bootstrap-status").catch(() => ({}));
   maint = status.maintenance || null;
   try { me = (await api("/api/me")).principal; }
@@ -786,11 +814,24 @@ async function renderProjects() {
     const o = el("option", "", "\u6392\u5E8F\uFF1A" + t); o.value = v; sortSel.append(o);
   }
   const list = el("div");
+  const chipRow = el("div", "chip-row");
+  const allTags = [...new Set(projects.flatMap((p) => p.tags || []))];
+  let activeTag = null;
+  const resultInfo = el("p", "muted");
+  const drawChips = () => {
+    chipRow.replaceChildren(...allTags.map((t) => {
+      const c = btn(t, "small chip" + (activeTag === t ? " chip-on" : ""), () => {
+        activeTag = activeTag === t ? null : t; drawChips(); draw();
+      });
+      return c;
+    }));
+  };
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    let rows = projects.filter((p) => !q || p.title.toLowerCase().includes(q)
+    let rows = projects.filter((p) => (!q || p.title.toLowerCase().includes(q)
       || (p.owner || "").toLowerCase().includes(q)
-      || (p.tags || []).some((t) => t.toLowerCase().includes(q)));
+      || (p.tags || []).some((t) => t.toLowerCase().includes(q)))
+      && (!activeTag || (p.tags || []).includes(activeTag)));
     const key = sortSel.value;
     rows = [...rows].sort((a, b) => {
       if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
@@ -799,10 +840,17 @@ async function renderProjects() {
       if (key === "created") return (b.createdAt || "").localeCompare(a.createdAt || "");
       return (b.updatedAt || "").localeCompare(a.updatedAt || "");
     });
-    list.replaceChildren(...(rows.length ? rows.map(projectCard) : [el("div", "card", "\u5C1A\u7121\u5C08\u6848\uFF0C\u9EDE\u53F3\u4E0B \uFF0B \u4E0A\u50B3\u7B2C\u4E00\u500B HTML\u3002")]));
+    resultInfo.textContent = (q || activeTag)
+      ? "\u627E\u5230 " + rows.length + " \u500B\u5C08\u6848" : "";
+    list.replaceChildren(...(rows.length ? rows.map(projectCard)
+      : [el("div", "card", (q || activeTag) ? "\u6C92\u6709\u7B26\u5408\u7684\u5C08\u6848\uFF0C\u63DB\u500B\u95DC\u9375\u5B57\u6216\u6E05\u9664\u7BE9\u9078\u3002" : "\u5C1A\u7121\u5C08\u6848\uFF0C\u9EDE\u53F3\u4E0B \uFF0B \u4E0A\u50B3\u7B2C\u4E00\u500B HTML\u3002")]));
   };
+  const clearBtn = btn("\u6E05\u9664\u641C\u5C0B", "small", () => {
+    search.value = ""; activeTag = null; drawChips(); draw(); search.focus();
+  });
   search.oninput = draw; sortSel.onchange = draw;
-  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), search, sortSel, list);
+  drawChips();
+  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), search, chipRow, sortSel, clearBtn, resultInfo, list);
   draw();
 }
 function projectCard(p) {
@@ -830,8 +878,10 @@ function projectCard(p) {
     try { await apiJson("/api/projects/" + p.id, "PATCH", { pinned: !p.pinned, expectedRev: p.rev }); renderProjects(); }
     catch (e) { alert(e.message); }
   });
-  actions.append(open, copy, dl, qrBtn, pinBtn, detail);
+  const guideBtn = btn("\u52A0\u5165\u4E3B\u756B\u9762", "small", () => showHomeGuide(p));
+  actions.append(open, copy, dl, qrBtn, guideBtn, pinBtn, detail);
   card.append(img, grow, actions);
+  attachLongPress(card, p);
   return card;
 }
 
@@ -1124,12 +1174,91 @@ function renderSettings(notice) {
         } catch (e) { errBox.textContent = e.message; }
       }));
   }
+  const themeBtn = btn("", "small", () => {
+    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    applyTheme(next);
+    themeBtn.textContent = next === "light" ? "\u{1F319} \u5207\u63DB\u6DF1\u8272" : "\u2600\uFE0F \u5207\u63DB\u6DFA\u8272";
+  });
+  themeBtn.textContent = document.documentElement.dataset.theme === "light" ? "\u{1F319} \u5207\u63DB\u6DF1\u8272" : "\u2600\uFE0F \u5207\u63DB\u6DFA\u8272";
+  card.append(el("h3", "", "\u5916\u89C0"), themeBtn);
   card.append(errBox, okBox, el("h3", "", "\u767B\u51FA"),
     btn("\u767B\u51FA", "", async () => { await apiJson("/api/logout", "POST", {}).catch(() => {}); location.reload(); }));
   app.replaceChildren(card);
 }
 
 
+
+
+
+// ---------- \u9577\u6309\u9078\u55AE ----------
+function attachLongPress(node, p) {
+  let timer = null, startX = 0, startY = 0;
+  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } node.classList.remove("pressing"); };
+  node.addEventListener("pointerdown", (e) => {
+    startX = e.clientX; startY = e.clientY;
+    node.classList.add("pressing");
+    timer = setTimeout(() => { cancel(); showActionSheet(p); }, 500);
+  });
+  node.addEventListener("pointermove", (e) => {
+    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) cancel();
+  });
+  node.addEventListener("pointerup", cancel);
+  node.addEventListener("pointercancel", cancel);
+  node.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+function showActionSheet(p) {
+  const overlay = el("div", "qr-overlay sheet-overlay");
+  const sheet = el("div", "card glass sheet");
+  sheet.append(el("h2", "", p.title));
+  const item = (label, fn, danger) => btn(label, "sheet-item" + (danger ? " danger" : ""), async () => {
+    overlay.remove(); await fn();
+  });
+  sheet.append(
+    item("\u958B\u555F\u5C08\u6848", () => window.open(p.url, "_blank")),
+    item("\u8907\u88FD\u9023\u7D50", async () => { await navigator.clipboard.writeText(p.url); }),
+    item("QR Code", () => showQr(p)),
+    item("\u4E0B\u8F09 HTML", () => { location.href = "/api/projects/" + p.id + "/download"; }),
+    item("\u52A0\u5165\u4E3B\u756B\u9762", () => showHomeGuide(p)),
+    item(p.pinned ? "\u53D6\u6D88\u91D8\u9078" : "\u91D8\u9078\u7F6E\u9802", async () => {
+      try { await apiJson("/api/projects/" + p.id, "PATCH", { pinned: !p.pinned, expectedRev: p.rev }); renderProjects(); }
+      catch (e) { alert(e.message); }
+    }),
+    item("\u7248\u672C\u8207\u8A2D\u5B9A", () => renderDetail(p)),
+    item("\u522A\u9664\u5C08\u6848", async () => {
+      if (!confirm("\u78BA\u5B9A\u522A\u9664\u300C" + p.title + "\u300D\uFF1F\u6240\u6709\u7248\u672C\u5C07\u4E00\u4F75\u522A\u9664\u3002")) return;
+      try { await api("/api/projects/" + p.id, { method: "DELETE" }); renderProjects(); }
+      catch (e) { alert(e.message); }
+    }, true),
+    btn("\u53D6\u6D88", "sheet-item", () => overlay.remove()));
+  overlay.append(sheet);
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  document.body.append(overlay);
+}
+
+// ---------- \u52A0\u5165\u4E3B\u756B\u9762\u5F15\u5C0E ----------
+const isStandalone = () => navigator.standalone === true
+  || matchMedia("(display-mode: standalone)").matches;
+function showHomeGuide(p) {
+  const overlay = el("div", "qr-overlay");
+  const card = el("div", "card glass qr-card");
+  card.append(el("h2", "", "\u52A0\u5165\u4E3B\u756B\u9762"),
+    el("p", "muted", "\u628A\u300C" + p.title + "\u300D\u8B8A\u6210\u4E3B\u756B\u9762 App\uFF0C\u5168\u87A2\u5E55\u958B\u555F\u3002"));
+  const steps = [
+    "1. \u7528 Safari \u958B\u555F\u5C08\u6848\u9023\u7D50\uFF08\u4E0B\u65B9\u6309\u9215\uFF09",
+    "2. \u9EDE\u5E95\u90E8\u300C\u5206\u4EAB\u300D\u6309\u9215\uFF08\u65B9\u6846\u52A0\u7BAD\u982D\uFF09",
+    "3. \u5411\u4E0B\u6ED1\uFF0C\u9078\u300C\u52A0\u5165\u4E3B\u756B\u9762\u300D",
+    "4. \u6309\u53F3\u4E0A\u89D2\u300C\u65B0\u589E\u300D\uFF0C\u5B8C\u6210",
+  ];
+  for (const st of steps) card.append(el("p", "guide-step", st));
+  const row = el("div", "row");
+  row.append(
+    btn("\u958B\u555F\u5C08\u6848\u9023\u7D50", "primary", () => window.open(p.url, "_blank")),
+    btn("\u77E5\u9053\u4E86", "small", () => overlay.remove()));
+  card.append(row);
+  overlay.append(card);
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  document.body.append(overlay);
+}
 
 // ---------- QR Code \u5206\u4EAB ----------
 function showQr(p) {
@@ -1704,7 +1833,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.9.1", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.0.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {

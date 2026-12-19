@@ -98,6 +98,21 @@ header,nav.tabs,.card,.card.glass,.banner,input,select,textarea,button{backgroun
 @media(prefers-reduced-motion:reduce){
 .aurora i{animation:none}button{transition:none}
 }
+.chip-row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{border-radius:999px}
+.chip-on{background:linear-gradient(135deg,#4C8DFF,#7C5CFF);color:#fff}
+.guide-step{text-align:left;margin:8px 4px}
+.pressing{transform:scale(.985);filter:brightness(1.12)}
+.sheet-overlay{align-items:end;padding:0}
+.sheet{max-width:520px;width:100%;border-radius:28px 28px 0 0;text-align:center;animation:sheet-up .28s cubic-bezier(.34,1.3,.64,1)}
+@keyframes sheet-up{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}
+.sheet-item{display:block;width:100%;margin:8px 0;padding:14px;border-radius:16px}
+@media (prefers-reduced-motion:reduce){.sheet{animation:none}.pressing{transform:none}}
+html[data-theme="light"]{--bg:#EEF2F9;--line:rgba(20,30,60,.14);--text:#14203C;--muted:#5B6B8C}
+html[data-theme="light"] body{background:radial-gradient(60% 50% at 20% 10%,rgba(76,141,255,.28),transparent),radial-gradient(50% 40% at 85% 90%,rgba(150,90,255,.22),transparent),radial-gradient(40% 40% at 70% 20%,rgba(0,200,180,.18),transparent),#EEF2F9}
+html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(255,255,255,.8);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 12px 32px rgba(30,50,100,.14)}
+html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:rgba(255,255,255,.7);color:var(--text)}
+html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255,255,255,.55)}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -135,7 +150,20 @@ const fmtBytes = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1
 const fmtTime = (s) => s ? new Date(s).toLocaleString("zh-TW", { hour12: false }) : "-";
 
 let maint = null;
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = t === "light" ? "#EEF2F9" : "#070A12";
+  try { localStorage.setItem("hta-theme", t); } catch {}
+}
+function initTheme() {
+  let t = null;
+  try { t = localStorage.getItem("hta-theme"); } catch {}
+  if (!t) t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  applyTheme(t);
+}
 async function boot() {
+  initTheme();
   const status = await api("/api/bootstrap-status").catch(() => ({}));
   maint = status.maintenance || null;
   try { me = (await api("/api/me")).principal; }
@@ -235,11 +263,24 @@ async function renderProjects() {
     const o = el("option", "", "排序：" + t); o.value = v; sortSel.append(o);
   }
   const list = el("div");
+  const chipRow = el("div", "chip-row");
+  const allTags = [...new Set(projects.flatMap((p) => p.tags || []))];
+  let activeTag = null;
+  const resultInfo = el("p", "muted");
+  const drawChips = () => {
+    chipRow.replaceChildren(...allTags.map((t) => {
+      const c = btn(t, "small chip" + (activeTag === t ? " chip-on" : ""), () => {
+        activeTag = activeTag === t ? null : t; drawChips(); draw();
+      });
+      return c;
+    }));
+  };
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    let rows = projects.filter((p) => !q || p.title.toLowerCase().includes(q)
+    let rows = projects.filter((p) => (!q || p.title.toLowerCase().includes(q)
       || (p.owner || "").toLowerCase().includes(q)
-      || (p.tags || []).some((t) => t.toLowerCase().includes(q)));
+      || (p.tags || []).some((t) => t.toLowerCase().includes(q)))
+      && (!activeTag || (p.tags || []).includes(activeTag)));
     const key = sortSel.value;
     rows = [...rows].sort((a, b) => {
       if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
@@ -248,10 +289,17 @@ async function renderProjects() {
       if (key === "created") return (b.createdAt || "").localeCompare(a.createdAt || "");
       return (b.updatedAt || "").localeCompare(a.updatedAt || "");
     });
-    list.replaceChildren(...(rows.length ? rows.map(projectCard) : [el("div", "card", "尚無專案，點右下 ＋ 上傳第一個 HTML。")]));
+    resultInfo.textContent = (q || activeTag)
+      ? "找到 " + rows.length + " 個專案" : "";
+    list.replaceChildren(...(rows.length ? rows.map(projectCard)
+      : [el("div", "card", (q || activeTag) ? "沒有符合的專案，換個關鍵字或清除篩選。" : "尚無專案，點右下 ＋ 上傳第一個 HTML。")]));
   };
+  const clearBtn = btn("清除搜尋", "small", () => {
+    search.value = ""; activeTag = null; drawChips(); draw(); search.focus();
+  });
   search.oninput = draw; sortSel.onchange = draw;
-  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), search, sortSel, list);
+  drawChips();
+  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), search, chipRow, sortSel, clearBtn, resultInfo, list);
   draw();
 }
 function projectCard(p) {
@@ -279,8 +327,10 @@ function projectCard(p) {
     try { await apiJson("/api/projects/" + p.id, "PATCH", { pinned: !p.pinned, expectedRev: p.rev }); renderProjects(); }
     catch (e) { alert(e.message); }
   });
-  actions.append(open, copy, dl, qrBtn, pinBtn, detail);
+  const guideBtn = btn("加入主畫面", "small", () => showHomeGuide(p));
+  actions.append(open, copy, dl, qrBtn, guideBtn, pinBtn, detail);
   card.append(img, grow, actions);
+  attachLongPress(card, p);
   return card;
 }
 
@@ -573,12 +623,91 @@ function renderSettings(notice) {
         } catch (e) { errBox.textContent = e.message; }
       }));
   }
+  const themeBtn = btn("", "small", () => {
+    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    applyTheme(next);
+    themeBtn.textContent = next === "light" ? "🌙 切換深色" : "☀️ 切換淺色";
+  });
+  themeBtn.textContent = document.documentElement.dataset.theme === "light" ? "🌙 切換深色" : "☀️ 切換淺色";
+  card.append(el("h3", "", "外觀"), themeBtn);
   card.append(errBox, okBox, el("h3", "", "登出"),
     btn("登出", "", async () => { await apiJson("/api/logout", "POST", {}).catch(() => {}); location.reload(); }));
   app.replaceChildren(card);
 }
 
 
+
+
+
+// ---------- 長按選單 ----------
+function attachLongPress(node, p) {
+  let timer = null, startX = 0, startY = 0;
+  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } node.classList.remove("pressing"); };
+  node.addEventListener("pointerdown", (e) => {
+    startX = e.clientX; startY = e.clientY;
+    node.classList.add("pressing");
+    timer = setTimeout(() => { cancel(); showActionSheet(p); }, 500);
+  });
+  node.addEventListener("pointermove", (e) => {
+    if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) cancel();
+  });
+  node.addEventListener("pointerup", cancel);
+  node.addEventListener("pointercancel", cancel);
+  node.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+function showActionSheet(p) {
+  const overlay = el("div", "qr-overlay sheet-overlay");
+  const sheet = el("div", "card glass sheet");
+  sheet.append(el("h2", "", p.title));
+  const item = (label, fn, danger) => btn(label, "sheet-item" + (danger ? " danger" : ""), async () => {
+    overlay.remove(); await fn();
+  });
+  sheet.append(
+    item("開啟專案", () => window.open(p.url, "_blank")),
+    item("複製連結", async () => { await navigator.clipboard.writeText(p.url); }),
+    item("QR Code", () => showQr(p)),
+    item("下載 HTML", () => { location.href = "/api/projects/" + p.id + "/download"; }),
+    item("加入主畫面", () => showHomeGuide(p)),
+    item(p.pinned ? "取消釘選" : "釘選置頂", async () => {
+      try { await apiJson("/api/projects/" + p.id, "PATCH", { pinned: !p.pinned, expectedRev: p.rev }); renderProjects(); }
+      catch (e) { alert(e.message); }
+    }),
+    item("版本與設定", () => renderDetail(p)),
+    item("刪除專案", async () => {
+      if (!confirm("確定刪除「" + p.title + "」？所有版本將一併刪除。")) return;
+      try { await api("/api/projects/" + p.id, { method: "DELETE" }); renderProjects(); }
+      catch (e) { alert(e.message); }
+    }, true),
+    btn("取消", "sheet-item", () => overlay.remove()));
+  overlay.append(sheet);
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  document.body.append(overlay);
+}
+
+// ---------- 加入主畫面引導 ----------
+const isStandalone = () => navigator.standalone === true
+  || matchMedia("(display-mode: standalone)").matches;
+function showHomeGuide(p) {
+  const overlay = el("div", "qr-overlay");
+  const card = el("div", "card glass qr-card");
+  card.append(el("h2", "", "加入主畫面"),
+    el("p", "muted", "把「" + p.title + "」變成主畫面 App，全螢幕開啟。"));
+  const steps = [
+    "1. 用 Safari 開啟專案連結（下方按鈕）",
+    "2. 點底部「分享」按鈕（方框加箭頭）",
+    "3. 向下滑，選「加入主畫面」",
+    "4. 按右上角「新增」，完成",
+  ];
+  for (const st of steps) card.append(el("p", "guide-step", st));
+  const row = el("div", "row");
+  row.append(
+    btn("開啟專案連結", "primary", () => window.open(p.url, "_blank")),
+    btn("知道了", "small", () => overlay.remove()));
+  card.append(row);
+  overlay.append(card);
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  document.body.append(overlay);
+}
 
 // ---------- QR Code 分享 ----------
 function showQr(p) {

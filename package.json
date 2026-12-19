@@ -10,5 +10,5 @@
     "build": "node build.mjs"
   },
   "type": "module",
-  "version": "1.9.1"
+  "version": "2.0.0"
 }
