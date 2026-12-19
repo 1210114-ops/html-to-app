@@ -569,7 +569,7 @@ async function renderUpload(target) {
     if (f) { paste.value = await f.text(); refreshPreview(); }
   };
   card.append(el("label", "", "目標"), select, tplRow,
-    el("label", "", "HTML 檔案（上限 2MB）"), file,
+    el("label", "", "HTML 檔案（上限 10MB）"), file,
     el("label", "", "貼上程式碼（或拖放 HTML 檔到此頁）"), paste, preview,
     el("label", "", "名稱"), title,
     el("label", "", "版本備註"), note,

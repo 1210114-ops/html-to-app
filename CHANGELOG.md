@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 — 2026-12-19
+
+- Upload limit raised from 2MB to 10MB (upload, paste, publish API),
+  within the 25MiB KV value cap with headroom.
+- Tests: 161 passing.
+
 ## 2.1.2 — 2026-12-19
 
 - Fix blank project list: skeleton/pull-refresh helper definitions were

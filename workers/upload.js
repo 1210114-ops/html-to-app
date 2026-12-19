@@ -64,7 +64,7 @@ async function handlePublish(req, env, rid) {
   const html = typeof body.html === "string" ? body.html : "";
   if (!html) return err("VALIDATE", "缺少 html", 400, rid);
   const size = new TextEncoder().encode(html).length;
-  if (size > MAX_BYTES) return err("VALIDATE", "檔案超過 2MB 上限", 413, rid);
+  if (size > MAX_BYTES) return err("VALIDATE", "檔案超過 10MB 上限", 413, rid);
   if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
     return err("VALIDATE", "內容不像 HTML 文件", 400, rid);
   try {
@@ -176,7 +176,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.1.2", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "2.2.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 

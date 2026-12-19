@@ -1,5 +1,5 @@
 // Shared helpers for upload + apps workers.
-export const MAX_BYTES = 2 * 1024 * 1024;
+export const MAX_BYTES = 10 * 1024 * 1024; // KV value cap is 25MiB; 10MB leaves headroom
 export const MAX_ICON_BYTES = 512 * 1024;
 
 // Validate a PNG icon without decoding: magic bytes + IHDR dimensions.

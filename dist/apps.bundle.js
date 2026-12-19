@@ -1,5 +1,5 @@
 // workers/shared.js
-var MAX_BYTES = 2 * 1024 * 1024;
+var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 function json(obj, status = 200, extra = {}) {
   return new Response(JSON.stringify(obj), {

@@ -269,7 +269,7 @@ check("non-html ext rejected", (await uploadFile(adminCookie, new File(["<html><
 check("empty rejected", (await uploadFile(adminCookie, new File([""], "x.html"))).status === 400);
 check("non-html content rejected", (await uploadFile(adminCookie, new File(["hello"], "x.html"))).status === 400);
 check("oversize rejected", (await uploadFile(adminCookie,
-  new File(["<html>" + "a".repeat(2 * 1024 * 1024) + "</html>"], "x.html"))).status === 413);
+  new File(["<html>" + "a".repeat(11 * 1024 * 1024) + "</html>"], "x.html"))).status === 413);
 check("apps POST 405", (await apps.fetch(new Request(`https://a/a/${pid}`, { method: "POST" }), env)).status === 405);
 check("unknown id 404", (await apps.fetch(new Request("https://a/a/AAAAAAAAAAAAAAAAAAAAAA"), env)).status === 404);
 const pageRes = await apps.fetch(new Request(`https://a/a/${pid}`), env);
@@ -525,6 +525,15 @@ check("revoked token rejected", (await upload.fetch(new Request("https://u/api/p
   method: "POST", headers: { "content-type": "application/json", ...bearer },
   body: JSON.stringify({ html: "<html><body>x</body></html>" }),
 }), env)).status === 401);
+
+
+// --- 2.2.0: 10MB upload limit ---
+const bigHtml = "<html><head><title>Big</title></head><body>" + "x".repeat(5 * 1024 * 1024) + "</body></html>";
+check("5MB upload accepted", (await uploadFile(aliceCookie3,
+  new File([bigHtml], "big.html", { type: "text/html" }))).status === 200);
+const tooBig = "<html><body>" + "x".repeat(11 * 1024 * 1024) + "</body></html>";
+check("11MB upload rejected 413", (await uploadFile(aliceCookie3,
+  new File([tooBig], "big.html", { type: "text/html" }))).status === 413);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

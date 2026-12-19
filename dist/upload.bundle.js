@@ -1,5 +1,5 @@
 // workers/shared.js
-var MAX_BYTES = 2 * 1024 * 1024;
+var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 function validatePngIcon(bytes, size) {
   if (!bytes || bytes.length < 24) return false;
@@ -1146,7 +1146,7 @@ async function renderUpload(target) {
     if (f) { paste.value = await f.text(); refreshPreview(); }
   };
   card.append(el("label", "", "\u76EE\u6A19"), select, tplRow,
-    el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 2MB\uFF09"), file,
+    el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 10MB\uFF09"), file,
     el("label", "", "\u8CBC\u4E0A\u7A0B\u5F0F\u78BC\uFF08\u6216\u62D6\u653E HTML \u6A94\u5230\u6B64\u9801\uFF09"), paste, preview,
     el("label", "", "\u540D\u7A31"), title,
     el("label", "", "\u7248\u672C\u5099\u8A3B"), note,
@@ -1893,7 +1893,7 @@ async function handlePublish(req, env, rid) {
   const html = typeof body.html === "string" ? body.html : "";
   if (!html) return err("VALIDATE", "\u7F3A\u5C11 html", 400, rid);
   const size = new TextEncoder().encode(html).length;
-  if (size > MAX_BYTES) return err("VALIDATE", "\u6A94\u6848\u8D85\u904E 2MB \u4E0A\u9650", 413, rid);
+  if (size > MAX_BYTES) return err("VALIDATE", "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650", 413, rid);
   if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
     return err("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML \u6587\u4EF6", 400, rid);
   try {
@@ -2052,7 +2052,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.1.2", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.2.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
