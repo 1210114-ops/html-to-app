@@ -166,18 +166,28 @@ function btn(label, cls, onclick) {
 }
 async function api(path, opts = {}) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
+  const timeoutMs = opts.timeout === undefined ? 15000 : opts.timeout;
+  const timer = timeoutMs ? setTimeout(() => ctl.abort(), timeoutMs) : null;
   let r;
   try {
-    r = await fetch(path, { ...opts, signal: ctl.signal,
+    const { timeout, timeoutMessage, ...fetchOpts } = opts;
+    r = await fetch(path, { ...fetchOpts, signal: ctl.signal,
       headers: { "x-requested-with": "fetch", ...(opts.headers || {}) } });
   } catch (e) {
-    throw new Error(e && e.name === "AbortError" ? "連線逾時，請檢查網路後重試" : "網路錯誤，請重試");
-  } finally { clearTimeout(timer); }
+    const timedOut = e && e.name === "AbortError";
+    const err = new Error(timedOut
+      ? (opts.timeoutMessage || "連線逾時，請檢查網路後重試")
+      : "網路錯誤，請檢查網路後重試");
+    err.timeout = timedOut;
+    err.network = !timedOut;
+    throw err;
+  } finally { if (timer) clearTimeout(timer); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error((data.error && data.error.message) || ("HTTP " + r.status));
     err.status = r.status;
+    err.code = data.error && data.error.code;
+    err.requestId = data.error && (data.error.request_id || data.error.requestId);
     // Session expired mid-use: go back to login instead of a dead UI.
     if (r.status === 401 && me) { me = null; renderLogin(); }
     if (r.status === 503 && data.maintenance && me && me.role !== "admin") {
@@ -298,7 +308,8 @@ async function renderLogin(status) {
       catch (e) { errBox.textContent = e.message; }
     };
     pw.onkeydown = (e) => { if (e.key === "Enter") doLogin(); };
-    card.append(user, pw, errBox, btn("登入", "primary", doLogin));
+    card.append(user, pw, errBox, btn("登入", "primary", doLogin),
+      el("p", "muted", "提示：iPhone 上 Safari 與主畫面 App 的登入狀態互不相通，請在同一個環境（都在 Safari 或都在主畫面 App）登入並使用，避免看似一直要重新登入。管理員登入有效期 24 小時、一般使用者 7 天。"));
   }
   app.replaceChildren(card);
 }
@@ -536,27 +547,83 @@ async function renderDetail(p) {
 // ---------- 上傳 ----------
 async function renderUpload(target) {
   app.replaceChildren(skeletonCards());
-  projects = (await api("/api/projects").catch(() => ({ projects: [] }))).projects;
+  try {
+    projects = (await api("/api/projects")).projects;
+  } catch (e) {
+    // Never fall back to an empty list: a missing target would silently
+    // become "new project" and the user would create a duplicate.
+    const card = el("div", "card");
+    card.append(el("h2", "", "上傳 HTML"),
+      el("p", "err", "專案清單載入失敗，無法確認更新目標，請重試：" + e.message
+        + (e.requestId ? "（request_id: " + e.requestId + "）" : "")),
+      btn("重試", "primary", () => renderUpload(target)));
+    app.replaceChildren(card);
+    return;
+  }
+  if (target && !projects.some((p) => p.id === target.id)) {
+    const card = el("div", "card");
+    card.append(el("h2", "", "上傳 HTML"),
+      el("p", "err", "目標專案「" + target.title + "」不在你的專案清單中（可能已被刪除或轉移），已停止上傳以免誤建新專案。"),
+      btn("重新整理清單", "primary", () => renderUpload()));
+    app.replaceChildren(card);
+    return;
+  }
   const card = el("div", "card");
   card.append(el("h2", "", target ? "更新「" + target.title + "」" : "上傳 HTML"));
   const select = el("select");
-  const optNew = el("option", "", "＋ 新專案"); optNew.value = "";
-  select.append(optNew, ...projects.map((p) => {
-    const o = el("option", "", "更新：" + p.title + "（v" + p.currentVersion + "）");
-    o.value = p.id; o.dataset.rev = p.rev; return o;
-  }));
-  if (target) select.value = target.id;
+  const fillSelect = (keepId) => {
+    const optNew = el("option", "", "＋ 新專案"); optNew.value = "";
+    select.replaceChildren(optNew, ...projects.map((p) => {
+      const o = el("option", "", "更新：" + p.title + "（v" + p.currentVersion + "）");
+      o.value = p.id; o.dataset.rev = p.rev; return o;
+    }));
+    select.value = keepId || "";
+  };
+  fillSelect(target ? target.id : "");
   const file = el("input"); file.type = "file"; file.accept = ".html,.htm,text/html";
+  const fileLabel = el("label", "", "HTML 檔案（上限 10MB）");
   const paste = el("textarea"); paste.rows = 10;
-  paste.placeholder = "或直接貼上 HTML 程式碼（貼上後優先使用貼上內容）";
+  paste.placeholder = "或直接貼上 HTML 程式碼";
   paste.style.fontFamily = "ui-monospace, monospace"; paste.style.fontSize = "13px";
+  const sourceHint = el("p", "muted", "目前使用來源：尚未選擇");
   const title = el("input"); title.placeholder = "自訂名稱（選填，留空用 <title>）";
   const note = el("input"); note.placeholder = "版本備註（選填）";
   const icon = el("input"); icon.type = "file"; icon.accept = "image/*";
   const bg = el("input"); bg.type = "color"; bg.value = "#111111"; bg.style.width = "80px";
   const prev = el("img"); prev.width = 72; prev.height = 72; prev.style.borderRadius = "16px"; prev.hidden = true;
   const out = el("div"); const errBox = el("div", "err");
-  let iconBlobs = null;
+  const MAX_UPLOAD = 10 * 1024 * 1024;
+  const pasteBytes = () => new TextEncoder().encode(paste.value).length;
+  const refreshSource = () => {
+    const pasted = paste.value.trim();
+    if (pasted) {
+      sourceHint.textContent = "目前使用來源：貼上內容（" + fmtBytes(pasteBytes())
+        + "）；已選檔案將被忽略，清空貼上區可改用檔案";
+      file.style.opacity = "0.45"; fileLabel.style.opacity = "0.45";
+    } else if (file.files[0]) {
+      sourceHint.textContent = "目前使用來源：檔案 " + file.files[0].name
+        + "（" + fmtBytes(file.files[0].size) + "）";
+      file.style.opacity = ""; fileLabel.style.opacity = "";
+    } else {
+      sourceHint.textContent = "目前使用來源：尚未選擇";
+      file.style.opacity = ""; fileLabel.style.opacity = "";
+    }
+  };
+  file.onchange = () => {
+    const f = file.files[0];
+    if (f && !/\.html?$/i.test(f.name)) {
+      errBox.textContent = "只接受 .html / .htm 檔案，已清除選擇";
+      file.value = "";
+    } else if (f && f.size > MAX_UPLOAD) {
+      errBox.textContent = "檔案 " + fmtBytes(f.size) + " 超過 10MB 上限，已清除選擇";
+      file.value = "";
+    } else if (f && f.size === 0) {
+      errBox.textContent = "空檔案，已清除選擇";
+      file.value = "";
+    } else errBox.textContent = "";
+    refreshSource();
+  };
+  let iconBlobs = null, iconFailed = false;
   async function normalizeIcon(f, bgColor) {
     const bmp = await createImageBitmap(f).catch(() => null);
     let img = bmp;
@@ -567,19 +634,39 @@ async function renderUpload(target) {
       i.src = u;
     });
     const side = Math.min(img.width, img.height), sx = (img.width - side) / 2, sy = (img.height - side) / 2;
-    const make = async (size) => {
+    const encode = (c) => new Promise((r) => c.toBlob(r, "image/png"));
+    const draw = (size, source, sSide) => {
       const c = document.createElement("canvas"); c.width = c.height = size;
       const x = c.getContext("2d"); x.fillStyle = bgColor; x.fillRect(0, 0, size, size);
-      x.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-      let blob = await new Promise((r) => c.toBlob(r, "image/png"));
-      if (!blob) throw new Error("icon encode failed");
-      if (blob.size > 500 * 1024) { // posterize to fit server 512KB cap
+      if (sSide) x.drawImage(source, 0, 0, sSide, sSide, 0, 0, size, size);
+      else x.drawImage(source, sx, sy, side, side, 0, 0, size, size);
+      return c;
+    };
+    const make = async (size) => {
+      let canvas = draw(size, img, 0);
+      let blob = await encode(canvas);
+      if (!blob) throw new Error("圖標編碼失敗，請改選 JPG/PNG 圖片");
+      // Photos at 512px often exceed the server 512KB cap: posterize in
+      // steps, then downscale-then-upscale to shed detail, retrying each.
+      for (const step of [32, 64, 128]) {
+        if (blob.size <= 500 * 1024) break;
+        const x = canvas.getContext("2d");
         const d = x.getImageData(0, 0, size, size);
         for (let i = 0; i < d.data.length; i += 4)
-          for (let j = 0; j < 3; j++) d.data[i + j] = Math.round(d.data[i + j] / 32) * 32;
+          for (let j = 0; j < 3; j++) d.data[i + j] = Math.round(d.data[i + j] / step) * step;
         x.putImageData(d, 0, 0);
-        blob = await new Promise((r) => c.toBlob(r, "image/png"));
+        blob = await encode(canvas);
+        if (!blob) throw new Error("圖標編碼失敗，請改選 JPG/PNG 圖片");
       }
+      for (const small of [256, 160, 96]) {
+        if (blob.size <= 500 * 1024 || size <= small) break;
+        const shrunk = draw(small, img, 0);
+        canvas = draw(size, shrunk, small);
+        blob = await encode(canvas);
+        if (!blob) throw new Error("圖標編碼失敗，請改選 JPG/PNG 圖片");
+      }
+      if (blob.size > 512 * 1024)
+        throw new Error("圖標壓縮後仍超過 512KB 上限");
       return blob;
     };
     return { icon180: await make(180), icon512: await make(512) };
@@ -587,20 +674,40 @@ async function renderUpload(target) {
   let prevUrl = null;
   const refreshIcon = async () => {
     const f = icon.files[0];
-    if (!f) { iconBlobs = null; prev.hidden = true; return; }
+    if (!f) { iconBlobs = null; iconFailed = false; prev.hidden = true; return; }
     try {
       iconBlobs = await normalizeIcon(f, bg.value);
+      iconFailed = false;
       if (prevUrl) URL.revokeObjectURL(prevUrl);
       prevUrl = URL.createObjectURL(iconBlobs.icon180);
       prev.src = prevUrl; prev.hidden = false;
-    } catch { iconBlobs = null; prev.hidden = true; errBox.textContent = "圖標讀取失敗，請改選 JPG/PNG"; }
+      errBox.textContent = "";
+    } catch (e) {
+      iconBlobs = null; iconFailed = true; prev.hidden = true;
+      errBox.textContent = (e && e.message ? e.message : "圖標讀取失敗，請改選 JPG/PNG")
+        + "。上傳時會再提醒你選擇是否不用圖標上傳。";
+    }
   };
   icon.onchange = refreshIcon; bg.onchange = refreshIcon;
-  const go = btn(target ? "上傳新版" : "上傳並產生連結", "primary", async () => {
+  const goLabel = target ? "上傳新版" : "上傳並產生連結";
+  const go = btn(goLabel, "primary", async () => {
     errBox.textContent = ""; out.replaceChildren();
     const pasted = paste.value.trim();
     if (!pasted && !file.files[0]) { errBox.textContent = "請選擇 HTML 檔案或貼上程式碼"; return; }
-    go.disabled = true; go.textContent = "上傳中…";
+    if (pasted && pasteBytes() > MAX_UPLOAD) {
+      errBox.textContent = "貼上內容 " + fmtBytes(pasteBytes()) + " 超過 10MB 上限，請刪減後再上傳";
+      return;
+    }
+    if (!pasted && file.files[0].size > MAX_UPLOAD) {
+      errBox.textContent = "檔案超過 10MB 上限"; return;
+    }
+    let useIcon = iconBlobs;
+    if (icon.files[0] && !iconBlobs) {
+      if (!confirm("圖標無法使用（讀取失敗或壓縮後仍超過 512KB）。要不用圖標直接上傳嗎？按取消可重新選擇圖標。"))
+        return;
+      useIcon = null;
+    }
+    go.disabled = true; go.textContent = "上傳中，請勿離開此頁…";
     try {
       const fd = new FormData();
       fd.append("file", pasted
@@ -612,21 +719,35 @@ async function renderUpload(target) {
       }
       if (title.value.trim()) fd.append("title", title.value.trim());
       if (note.value.trim()) fd.append("note", note.value.trim());
-      if (iconBlobs) { fd.append("icon180", iconBlobs.icon180, "icon.png"); fd.append("icon512", iconBlobs.icon512, "icon-512.png"); }
-      let d;
-      try { d = await api("/upload", { method: "POST", body: fd }); }
-      catch (e1) {
-        if (!/fetch|network|load/i.test(e1.message)) throw e1;
-        showToast("網路不穩，自動重試一次…");
-        d = await api("/upload", { method: "POST", body: fd });
-      }
+      if (useIcon) { fd.append("icon180", useIcon.icon180, "icon.png"); fd.append("icon512", useIcon.icon512, "icon-512.png"); }
+      const d = await api("/upload", { method: "POST", body: fd, timeout: 180000,
+        timeoutMessage: "上傳連線逾時：檔案可能已上傳成功，請先到專案清單確認，不要直接重複上傳" });
       const link = el("a", "", d.url); link.href = d.url; link.target = "_blank";
       out.append(el("p", "ok", "完成（v" + d.version + "）："), link,
-        el("p", "muted", "用 Safari 開啟後，分享 → 加入主畫面。" +
-          (d.warnings && d.warnings.length ? " 警告：引用本機相對路徑（" + d.warnings.join(", ") + "），單檔無法包含。" : "")));
+        el("p", "muted", "用 Safari 開啟後，分享 → 加入主畫面。"
+          + (d.warnings && d.warnings.length ? " 警告：引用本機相對路徑（" + d.warnings.join(", ") + "），單檔無法包含。" : "")));
       projects = [];
-    } catch (e) { errBox.textContent = "上傳失敗：" + e.message; showToast("❌ 上傳失敗：" + e.message); }
-    go.disabled = false; go.textContent = target ? "上傳新版" : "上傳並產生連結";
+    } catch (e) {
+      let msg = e.message;
+      if (e.status === 401)
+        msg = "登入已失效（session 過期）：請重新登入後再上傳。已選檔案與貼上內容還在這一頁，登入後回到上傳頁重新選擇即可。";
+      else if (e.status === 503 && e.code === "MAINTENANCE")
+        msg = "系統維護中，暫時無法上傳：" + e.message;
+      else if (e.status === 409) {
+        // Refresh rev so the next press can succeed; never auto-resend,
+        // that could overwrite someone else's update unnoticed.
+        const keepId = select.value;
+        try {
+          projects = (await api("/api/projects")).projects;
+          fillSelect(keepId);
+          msg = "專案已被其他操作更新，已重新整理版本資訊。請確認後再按一次上傳（未自動重送）。";
+        } catch { msg = "專案已被其他操作更新，請重新整理頁面後再試。"; }
+      }
+      if (e.requestId) msg += "（request_id: " + e.requestId + "）";
+      errBox.textContent = "上傳失敗：" + msg;
+      showToast("❌ 上傳失敗");
+    }
+    go.disabled = false; go.textContent = goLabel;
   });
   const templates = [
     ["空白頁", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>我的 App</title><style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px}</style></head><body><h1>我的 App</h1><p>開始編輯…</p></body></html>"],
@@ -638,7 +759,7 @@ async function renderUpload(target) {
     ...templates.map(([name, code]) => btn(name, "small", () => {
       paste.value = code;
       if (!title.value) title.value = name;
-      refreshPreview();
+      refreshPreview(); refreshSource();
     })));
   const preview = el("iframe", "preview");
   preview.setAttribute("sandbox", "allow-scripts");
@@ -652,7 +773,12 @@ async function renderUpload(target) {
       if (code) preview.srcdoc = paste.value;
     }, 300);
   };
-  paste.oninput = refreshPreview;
+  paste.oninput = () => {
+    refreshPreview(); refreshSource();
+    if (paste.value.trim() && pasteBytes() > MAX_UPLOAD)
+      errBox.textContent = "貼上內容 " + fmtBytes(pasteBytes()) + " 超過 10MB 上限，上傳前請刪減";
+    else if (errBox.textContent.startsWith("貼上內容")) errBox.textContent = "";
+  };
   card.ondragover = (e) => { e.preventDefault(); card.classList.add("dragging"); };
   card.ondragleave = () => card.classList.remove("dragging");
   card.ondrop = async (e) => {
@@ -660,12 +786,12 @@ async function renderUpload(target) {
     const f = e.dataTransfer.files[0];
     if (!f) return;
     if (!/\.html?$/i.test(f.name)) { errBox.textContent = "拖放只接受 .html / .htm 檔案"; return; }
-    if (f.size > 10 * 1024 * 1024) { errBox.textContent = "檔案超過 10MB 上限"; return; }
-    paste.value = await f.text(); refreshPreview();
+    if (f.size > MAX_UPLOAD) { errBox.textContent = "檔案超過 10MB 上限"; return; }
+    paste.value = await f.text(); refreshPreview(); refreshSource();
   };
   card.append(el("label", "", "目標"), select, tplRow,
-    el("label", "", "HTML 檔案（上限 10MB）"), file,
-    el("label", "", "貼上程式碼（或拖放 HTML 檔到此頁）"), paste, preview,
+    fileLabel, file,
+    el("label", "", "貼上程式碼（或拖放 HTML 檔到此頁）"), paste, preview, sourceHint,
     el("label", "", "名稱"), title,
     el("label", "", "版本備註"), note,
     el("label", "", "自訂圖標（選填，更新時留空沿用舊圖標）"), icon,
@@ -707,20 +833,21 @@ async function renderOverview() {
   });
   const expRow = el("div", "row");
   const expDays = el("select");
-  for (const [v, t] of [["1", "最近 1 天"], ["7", "最近 7 天"], ["30", "最近 30 天"], ["90", "最近 90 天"]]) {
-    const o = el("option", "", t); o.value = v; if (v === "7") o.selected = true; expDays.append(o);
+  for (const [v, t] of [["7", "最近 7 天"], ["30", "最近 30 天"], ["90", "最近 90 天"]]) {
+    const o = el("option", "", t); o.value = v; if (v === "90") o.selected = true; expDays.append(o);
   }
-  const expFmt = el("select");
-  for (const v of ["json", "csv"]) { const o = el("option", "", v.toUpperCase()); o.value = v; expFmt.append(o); }
   const expAction = el("input"); expAction.placeholder = "動作篩選（選填，如 upload.fail）";
-  expRow.append(expDays, expFmt, expAction,
-    btn("匯出詳細日誌", "small", () => {
-      const qs = new URLSearchParams({ format: expFmt.value, days: expDays.value });
-      if (expAction.value.trim()) qs.set("action", expAction.value.trim());
-      location.href = "/api/admin/audit/export?" + qs.toString();
-      showToast("⬇️ 日誌匯出中");
-    }));
-  auditCard.append(el("h2", "", "活動日誌"), expRow, auditToggle, auditBody);
+  const doExport = (format) => {
+    const qs = new URLSearchParams({ format, days: expDays.value });
+    if (expAction.value.trim()) qs.set("action", expAction.value.trim());
+    location.href = "/api/admin/audit/export?" + qs.toString();
+    showToast("⬇️ 日誌匯出中");
+  };
+  expRow.append(expDays, expAction,
+    btn("匯出日誌 JSON", "small", () => doExport("json")),
+    btn("匯出日誌 CSV", "small", () => doExport("csv")));
+  const auditNote = el("p", "muted", "活動日誌保留 90 天，匯出含完整事件（時間／操作者／動作／詳細內容）。");
+  auditCard.append(el("h2", "", "活動日誌"), auditNote, expRow, auditToggle, auditBody);
   app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
 }
 

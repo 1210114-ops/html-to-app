@@ -3,7 +3,7 @@
 import { sha256Hex, VERSION } from "./shared.js";
 import {
   MAX_BYTES, MAX_ICON_BYTES, validatePngIcon, json, err, newRequestId,
-  newAppId, relativeRefWarnings, listAllKeys, normalizeTitle, normalizeNote,
+  newAppId, relativeRefWarnings, listAllKeys, normalizeTitle, normalizeNote, looksLikeHtml,
 } from "./shared.js";
 import {
   hashPassword, verifyPassword, needsRehash, validUsername, validPassword, getUser,
@@ -51,16 +51,30 @@ function tokenScopeOk(principal, scope) {
 
 async function handlePublish(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
-  if (auth.response) return auth.response;
+  if (auth.response) {
+    await audit(env, "(unauthenticated)", "upload.rejected", {
+      reason: "auth", path: "/api/publish", status: auth.response.status,
+      hasSessionCookie: /(?:^|;\s*)__Host-session=/.test(req.headers.get("cookie") || ""),
+      request_id: rid });
+    return auth.response;
+  }
   const p = auth.principal;
+  const actor = p.token ? `token:${p.token.name}` : p.username;
+  let size = null;
+  const fail = async (code, msg, status) => {
+    await audit(env, actor, "project.publish.fail", {
+      code, status, request_id: rid, size, ext: "html" });
+    return err(code, msg, status, rid);
+  };
   if (!tokenScopeOk(p, "projects:write"))
-    return err("FORBIDDEN", "token 缺少 projects:write scope", 403, rid);
+    return fail("FORBIDDEN", "token 缺少 projects:write scope", 403);
+  const clen = Number(req.headers.get("content-length"));
+  if (Number.isFinite(clen) && clen > 11 * 1024 * 1024)
+    return fail("VALIDATE", "請求過大（上限約 11MB）", 413);
   const idemKey = req.headers.get("idempotency-key");
   if (idemKey && idemKey.length > 128)
-    return err("VALIDATE", "Idempotency-Key 過長（上限 128）", 400, rid);
+    return fail("VALIDATE", "Idempotency-Key 過長（上限 128）", 400);
   const body = await readJson(req);
-  // Idempotency record is bound to the payload hash: same key + different
-  // payload is a conflict, not a silent replay of the old response.
   const payloadHash = idemKey && p.token
     ? await sha256Hex(JSON.stringify(body)) : null;
   if (idemKey && p.token) {
@@ -68,30 +82,33 @@ async function handlePublish(req, env, rid) {
     if (prev) {
       const rec = JSON.parse(prev);
       if (rec.payloadHash && rec.payloadHash !== payloadHash)
-        return err("CONFLICT", "Idempotency-Key 已用於不同內容", 409, rid);
+        return fail("CONFLICT", "Idempotency-Key 已用於不同內容", 409);
       return json(rec.response || rec);
     }
   }
   const html = typeof body.html === "string" ? body.html : "";
-  if (!html) return err("VALIDATE", "缺少 html", 400, rid);
-  const size = new TextEncoder().encode(html).length;
-  if (size > MAX_BYTES) return err("VALIDATE", "檔案超過 10MB 上限", 413, rid);
-  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
-    return err("VALIDATE", "內容不像 HTML 文件", 400, rid);
+  if (!html) return fail("VALIDATE", "缺少 html", 400);
+  size = new TextEncoder().encode(html).length;
+  if (size > MAX_BYTES) return fail("VALIDATE", "檔案超過 10MB 上限", 413);
+  if (html.includes("\0"))
+    return fail("VALIDATE", "內容含二進位資料，不是 HTML 文字檔", 400);
+  if (!looksLikeHtml(html))
+    return fail("VALIDATE", "內容不像 HTML（需要 HTML 標籤結構）", 400);
   try {
     let meta;
     if (body.projectId) {
       const existing = await getMeta(env, String(body.projectId));
-      if (!existing || existing.deleted) return err("VALIDATE", "專案不存在", 404, rid);
-      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "無權更新此專案", 403, rid);
+      if (!existing || existing.deleted) return fail("VALIDATE", "專案不存在", 404);
+      if (!canAccessProject(p, existing)) return fail("FORBIDDEN", "無權更新此專案", 403);
       meta = await publishVersion(env, p, { id: existing.id, existingMeta: existing,
         html, fileSize: size, fileName: "publish.html",
         title: normalizeTitle(body.title), note: normalizeNote(body.note), icons: null,
-        expectedRev: body.expectedRev ?? null });
+        expectedRev: body.expectedRev ?? null, requestId: rid });
     } else {
       meta = await publishVersion(env, p, { id: newAppId(), existingMeta: null,
         html, fileSize: size, fileName: "publish.html",
-        title: normalizeTitle(body.title), note: normalizeNote(body.note), icons: null });
+        title: normalizeTitle(body.title), note: normalizeNote(body.note), icons: null,
+        requestId: rid });
     }
     const out = { ok: true, id: meta.id, title: meta.title,
       version: meta.currentVersion, rev: meta.rev,
@@ -99,33 +116,65 @@ async function handlePublish(req, env, rid) {
     if (idemKey && p.token)
       await env.APPS_KV.put(`idem:${p.token.id}:${idemKey}`,
         JSON.stringify({ payloadHash, response: out }), { expirationTtl: 86400 });
-    await audit(env, p.token ? `token:${p.token.name}` : p.username,
-      "project.publish", { id: meta.id, version: meta.currentVersion });
+    await audit(env, actor, "project.publish",
+      { id: meta.id, version: meta.currentVersion, request_id: rid, size });
     return json(out);
   } catch (e) {
-    if (e.code === "CONFLICT") return err("CONFLICT", "專案已被更新，請帶最新 expectedRev 重試", 409, rid);
-    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
+    if (e.code === "CONFLICT") return fail("CONFLICT", "專案已被更新，請帶最新 expectedRev 重試", 409);
+    if (e.code === "QUOTA") return fail("QUOTA", e.message, 413);
+    if (e.message === "STORE_VERIFY")
+      return fail("STORE", "寫入後讀回驗證失敗，請重試", 503);
+    await audit(env, actor, "project.publish.fail",
+      { code: "STORE", status: 500, request_id: rid, size, ext: "html" });
     throw e;
   }
 }
 
 async function handleUpload(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
-  if (auth.response) return auth.response;
+  if (auth.response) {
+    await audit(env, "(unauthenticated)", "upload.rejected", {
+      reason: "auth", path: "/upload", status: auth.response.status,
+      hasSessionCookie: /(?:^|;\s*)__Host-session=/.test(req.headers.get("cookie") || ""),
+      request_id: rid });
+    return auth.response;
+  }
   const p = auth.principal;
+  let fileSize = null, fileExt = null;
   const fail = async (code, msg, status) => {
-    await audit(env, p.username, "project.upload.fail", { code, message: msg, status, ipHash: (await sha256Hex(req.headers.get("cf-connecting-ip") || "")).slice(0, 12) });
+    await audit(env, p.username, "project.upload.fail", {
+      code, message: msg, status, request_id: rid, size: fileSize, ext: fileExt,
+      ipHash: (await sha256Hex(req.headers.get("cf-connecting-ip") || "")).slice(0, 12) });
     return err(code, msg, status, rid);
   };
+  const clen = Number(req.headers.get("content-length"));
+  if (Number.isFinite(clen) && clen > 12 * 1024 * 1024)
+    return fail("VALIDATE", "請求過大（上限約 12MB）", 413);
   const form = await req.formData().catch(() => null);
   const file = form && form.get("file");
   if (!file || typeof file === "string") return fail("VALIDATE", "缺少檔案", 400);
+  fileSize = file.size;
+  fileExt = ((file.name || "").match(/\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase() || null;
+  const hasIcon = ["icon180", "icon512"].some((k) => {
+    const v = form.get(k); return v && typeof v !== "string";
+  });
+  // Attempt record first: every upload try is traceable even if it dies later.
+  await audit(env, p.username, "upload.attempt", {
+    request_id: rid, size: fileSize, ext: fileExt, hasIcon,
+    projectId: form.get("projectId") ? String(form.get("projectId")) : null });
   if (!/\.html?$/i.test(file.name || "")) return fail("VALIDATE", "只接受 .html / .htm 檔案", 400);
   if (file.size === 0) return fail("VALIDATE", "空檔案", 400);
   if (file.size > MAX_BYTES) return fail("VALIDATE", `檔案超過 ${MAX_BYTES / 1048576}MB 上限`, 413);
-  const html = await file.text();
-  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
-    return fail("VALIDATE", "內容不像 HTML 文件", 400);
+  let html;
+  try {
+    html = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+  } catch {
+    return fail("VALIDATE", "檔案不是 UTF-8 編碼，請轉存 UTF-8 後再上傳", 400);
+  }
+  if (html.includes("\0"))
+    return fail("VALIDATE", "內容含二進位資料，不是 HTML 文字檔", 400);
+  if (!looksLikeHtml(html))
+    return fail("VALIDATE", "內容不像 HTML（需要 HTML 標籤結構）", 400);
 
   let icons = null;
   const icon180 = form.get("icon180"), icon512 = form.get("icon512");
@@ -152,8 +201,10 @@ async function handleUpload(req, env, rid) {
       const meta = await publishVersion(env, p, {
         id: existing.id, existingMeta: existing, html, fileSize: file.size,
         fileName: file.name, title, note, icons,
-        expectedRev: form.get("expectedRev") || null,
+        expectedRev: form.get("expectedRev") || null, requestId: rid,
       });
+      await audit(env, p.username, "upload.success",
+        { request_id: rid, id: meta.id, version: meta.currentVersion, size: fileSize });
       return json({ ok: true, id: meta.id, title: meta.title, version: meta.currentVersion,
         rev: meta.rev, url: `${appsOrigin(env)}/a/${meta.id}`,
         warnings: relativeRefWarnings(html) });
@@ -161,17 +212,21 @@ async function handleUpload(req, env, rid) {
     const id = newAppId();
     const meta = await publishVersion(env, p, {
       id, existingMeta: null, html, fileSize: file.size, fileName: file.name,
-      title, note, icons,
+      title, note, icons, requestId: rid,
     });
+    await audit(env, p.username, "upload.success",
+      { request_id: rid, id, version: 1, size: fileSize });
     return json({ ok: true, id, title: meta.title, size: file.size, version: 1,
       icon: !!icons, sha256_prefix: meta.sha256.slice(0, 12),
       url: `${appsOrigin(env)}/a/${id}`, warnings: relativeRefWarnings(html) });
   } catch (e) {
     if (e.code === "CONFLICT")
-      return err("CONFLICT", "專案已被其他操作更新，請重新整理後再試", 409, rid);
-    if (e.code === "QUOTA") return err("QUOTA", e.message, 413);
+      return fail("CONFLICT", "專案已被其他操作更新，請重新整理後再試", 409);
+    if (e.code === "QUOTA") return fail("QUOTA", e.message, 413);
     if (e.message === "STORE_VERIFY")
-      return err("STORE", "寫入後讀回驗證失敗，請重試", 503, rid);
+      return fail("STORE", "寫入後讀回驗證失敗，請重試", 503);
+    await audit(env, p.username, "project.upload.fail",
+      { code: "STORE", status: 500, request_id: rid, size: fileSize, ext: fileExt });
     throw e;
   }
 }
@@ -220,6 +275,12 @@ export default {
           !["/", "/admin", "/api/login", "/api/logout", "/api/setup"].includes(path)) {
         const auth = await requireAuth(req, env, rid);
         if (!auth.principal || auth.principal.role !== "admin" || auth.principal.token) {
+          // No silent rejections: maintenance-gate denials are audited so a
+          // failed upload during maintenance leaves a trace.
+          await audit(env, auth.principal ? auth.principal.username : "(unauthenticated)",
+            "upload.rejected", { reason: "maintenance", path, status: 503,
+              hasSessionCookie: /(?:^|;\s*)__Host-session=/.test(req.headers.get("cookie") || ""),
+              role: auth.principal ? auth.principal.role : null, request_id: rid });
           return json({ ok: false, error: { code: "MAINTENANCE",
             message: maintCfg.message || "系統維護中，請稍後再試", requestId: rid },
             maintenance: publicMaintenance(maintCfg) }, 503,
@@ -729,39 +790,47 @@ export default {
         if (path === "/api/admin/audit/export" && req.method === "GET") {
           const q = new URL(req.url).searchParams;
           const format = q.get("format") === "csv" ? "csv" : "json";
-          const days = Math.min(90, Math.max(1, Number(q.get("days")) || 7));
+          const daysRaw = Number(q.get("days"));
+          const days = Number.isFinite(daysRaw) && daysRaw > 0
+            ? Math.min(90, Math.max(1, Math.floor(daysRaw))) : 90;
           const actionFilter = (q.get("action") || "").slice(0, 60);
           const since = Date.now() - days * 86400000;
           const names = (await listAllKeys(env, "audit:")).sort().reverse();
           const events = [];
+          let skipped = 0;
           for (const n of names) {
-            const at = n.split(":")[1] ? Date.parse(n.slice(6, 30)) : NaN;
             const raw = await env.APPS_KV.get(n);
-            if (!raw) continue;
-            let e; try { e = JSON.parse(raw); } catch { continue; }
+            if (!raw) { skipped++; continue; }
+            let e; try { e = JSON.parse(raw); } catch { skipped++; continue; }
+            if (!e || typeof e !== "object" || isNaN(Date.parse(e.at))) { skipped++; continue; }
             if (Date.parse(e.at) < since) continue;
             if (actionFilter && !(e.action || "").includes(actionFilter)) continue;
-            events.push(e);
-            if (events.length >= 5000) break;
+            events.push({ at: e.at, actor: e.actor, action: e.action, detail: e.detail || {} });
           }
-          await audit(env, p.username, "audit.export", { format, days, count: events.length });
+          await audit(env, p.username, "audit.export",
+            { format, days, count: events.length, skipped });
           const stamp = new Date().toISOString().slice(0, 10);
           if (format === "csv") {
-            const esc = (v) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
-            const rows = [["at", "actor", "action", "code", "status", "detail"].join(",")];
+            // Quote everything; prefix formula-leading cells with a single
+            // quote so spreadsheets cannot execute them (CSV injection).
+            const esc = (v) => {
+              let t = String(v ?? "");
+              if (/^[=+\-@]/.test(t)) t = "'" + t;
+              return '"' + t.replaceAll('"', '""') + '"';
+            };
+            const rows = [["at", "actor", "action", "detail"].join(",")];
             for (const e of events) rows.push([e.at, e.actor, e.action,
-              e.detail?.code || "", e.detail?.status || "",
               JSON.stringify(e.detail || {})].map(esc).join(","));
             return new Response(rows.join("\n"), { headers: {
               "content-type": "text/csv; charset=utf-8",
               "content-disposition": `attachment; filename="audit-${stamp}.csv"`,
-              "cache-control": "no-store" } });
+              "cache-control": "no-store", "x-content-type-options": "nosniff" } });
           }
           return new Response(JSON.stringify({ exportedAt: new Date().toISOString(),
-            days, count: events.length, events }, null, 2), { headers: {
+            days, count: events.length, skipped, events }, null, 2), { headers: {
             "content-type": "application/json; charset=utf-8",
             "content-disposition": `attachment; filename="audit-${stamp}.json"`,
-            "cache-control": "no-store" } });
+            "cache-control": "no-store", "x-content-type-options": "nosniff" } });
         }
 
         if (path === "/api/admin/users" && req.method === "GET") {

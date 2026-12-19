@@ -156,8 +156,20 @@ async function checkQuota(env, principal, { isNew, addBytes }) {
 
 // Create a new project at v1, or append a version to an existing project.
 // icons: { icon180Bytes, icon512Bytes } | null (null = inherit previous icon).
+// KV is eventually consistent: a put-then-get can briefly miss. Retry the
+// read-back a few times before declaring STORE_VERIFY, otherwise a good
+// publish 503s and the user's retry creates a duplicate project.
+async function verifyBlob(env, key, sha) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const back = await env.APPS_KV.get(key);
+    if (back && (await sha256Hex(back)) === sha) return true;
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
 export async function publishVersion(env, principal, {
-  id, existingMeta, html, fileSize, fileName, title, note, icons, expectedRev,
+  id, existingMeta, html, fileSize, fileName, title, note, icons, expectedRev, requestId,
 }) {
   const sha = await sha256Hex(html);
   const iconSha = icons ? await sha256BytesHex(icons.icon180Bytes) : null;
@@ -168,8 +180,7 @@ export async function publishVersion(env, principal, {
   if (!existingMeta) {
     const keys = await writeVersionBlobs(env, id, 1, html, icons);
     // Read-back verify BEFORE the meta pointer goes live.
-    const back = await env.APPS_KV.get(keys.blob);
-    if (!back || (await sha256Hex(back)) !== sha) throw new Error("STORE_VERIFY");
+    if (!(await verifyBlob(env, keys.blob, sha))) throw new Error("STORE_VERIFY");
     const meta = {
       id, title: title || extractTitle(html, (fileName || "Web App").replace(/\.html?$/i, "")),
       owner: principal.username,
@@ -181,7 +192,7 @@ export async function publishVersion(env, principal, {
         iconVersion: icons ? 1 : null, iconBytes, ...keys }],
     };
     await saveMeta(env, meta);
-    await audit(env, principal.username, "project.create", { id, title: meta.title });
+    await audit(env, principal.username, "project.create", { id, title: meta.title, request_id: requestId || null });
     return meta;
   }
 
@@ -193,8 +204,7 @@ export async function publishVersion(env, principal, {
   const prev = currentVersion(meta);
   const v = Math.max(...meta.versions.map((x) => x.v)) + 1;
   const keys = await writeVersionBlobs(env, id, v, html, icons);
-  const back = await env.APPS_KV.get(keys.blob);
-  if (!back || (await sha256Hex(back)) !== sha) throw new Error("STORE_VERIFY");
+  if (!(await verifyBlob(env, keys.blob, sha))) throw new Error("STORE_VERIFY");
   const version = {
     v, size: fileSize, sha256: sha, createdAt: now, by: principal.username,
     note: note || "",
@@ -216,7 +226,7 @@ export async function publishVersion(env, principal, {
   await saveMeta(env, meta); // atomic pointer switch first...
   await deletePrunedBlobs(env, meta, removed); // ...then delete old blobs
   await clearLegacyMirrors(env, id);
-  await audit(env, principal.username, "project.update", { id, version: v });
+  await audit(env, principal.username, "project.update", { id, version: v, request_id: requestId || null });
   return meta;
 }
 

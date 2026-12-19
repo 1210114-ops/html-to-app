@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.0 — 2026-12-19
+
+- Upload failure-point fixes: 180s upload timeout with clear timeout
+  guidance, client-side size/type prechecks, icon re-encode when over
+  512KB, HTML fragment uploads accepted, non-UTF-8 files rejected with a
+  clear message, read-back verify retries, audit failures no longer fail
+  publishes, every upload attempt/rejection/failure is audit-logged.
+- Admin audit-log export (JSON/CSV, 7/30/90 days, paginated, CSV formula
+  injection guarded, export itself audited).
+- Tests: 229 passing.
+
 ## 2.3.1 — 2026-12-19
 
 - Login notice popup: admin-configurable title/body/effective time under

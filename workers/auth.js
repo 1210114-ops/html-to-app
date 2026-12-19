@@ -78,11 +78,15 @@ export const publicUser = (u) => ({
   backupQuotaBytes: u.backupQuotaBytes ?? null,
 });
 
+// Audit must never break the operation it records: a KV write failure here
+// previously turned successful publishes into 500s (and duplicate retries).
 export async function audit(env, actor, action, detail = {}) {
-  const key = `audit:${new Date().toISOString()}:${randomToken(6)}`;
-  await env.APPS_KV.put(key, JSON.stringify({
-    at: new Date().toISOString(), actor, action, detail,
-  }), { expirationTtl: AUDIT_TTL });
+  try {
+    const key = `audit:${new Date().toISOString()}:${randomToken(6)}`;
+    await env.APPS_KV.put(key, JSON.stringify({
+      at: new Date().toISOString(), actor, action, detail,
+    }), { expirationTtl: AUDIT_TTL });
+  } catch {}
 }
 
 function cookieValue(req, name) {
