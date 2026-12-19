@@ -1,155 +1,381 @@
-// Upload worker: the ONLY interactive surface. Different origin from apps worker.
-import { MAX_BYTES, MAX_ICON_BYTES, validatePngIcon, sha256BytesHex, json, err, newRequestId, newAppId, sha256Hex, extractTitle, relativeRefWarnings } from "./shared.js";
+// Upload worker: the ONLY interactive surface (accounts, admin, uploads).
+// Different origin from the read-only apps worker.
+import {
+  MAX_BYTES, MAX_ICON_BYTES, validatePngIcon, json, err, newRequestId,
+  newAppId, relativeRefWarnings,
+} from "./shared.js";
+import {
+  hashPassword, verifyPassword, validUsername, validPassword, getUser,
+  listUsernames, saveUser, removeUser, publicUser, audit, createSession,
+  destroySession, clearCookies, legacyEnabled, legacyPasswordOk, legacyCookie,
+  requireAuth, canAccessProject, rateLimitState, recordLoginFailure,
+  clearLoginFailures, csrfOk,
+} from "./auth.js";
+import {
+  getMeta, saveMeta, ensureMigrated, normalizeMeta, publicMeta, publicVersions,
+  publishVersion, rollbackVersion, deleteProject, listProjects, storageStats,
+} from "./projects.js";
+import { renderPage } from "./ui.js";
 
-const COOKIE = "__Host-upload_auth";
+const appsOrigin = (env) => env.APPS_ORIGIN || "";
 
-async function authToken(env) {
-  return sha256Hex("html-app-host:" + (env.UPLOAD_PASSWORD || ""));
+function pageResponse(env) {
+  const nonce = [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  let imgSrc = "'self' data: blob:";
+  try { imgSrc += " " + new URL(appsOrigin(env)).origin; } catch {}
+  return new Response(renderPage(nonce, { appsOrigin: appsOrigin(env) }), {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy":
+        `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
+        `img-src ${imgSrc}; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+    },
+  });
 }
 
-async function isAuthed(req, env) {
-  if (!env.UPLOAD_PASSWORD) return false;
-  const cookie = req.headers.get("cookie") || "";
-  const m = cookie.match(new RegExp(COOKIE + "=([0-9a-f]{64})"));
-  if (!m) return false;
-  return m[1] === (await authToken(env));
+const readJson = (req) => req.json().catch(() => ({}));
+
+async function handleUpload(req, env, rid) {
+  const auth = await requireAuth(req, env, rid, { mutation: true });
+  if (auth.response) return auth.response;
+  const p = auth.principal;
+  const form = await req.formData().catch(() => null);
+  const file = form && form.get("file");
+  if (!file || typeof file === "string") return err("VALIDATE", "缺少檔案", 400, rid);
+  if (!/\.html?$/i.test(file.name || "")) return err("VALIDATE", "只接受 .html / .htm 檔案", 400, rid);
+  if (file.size === 0) return err("VALIDATE", "空檔案", 400, rid);
+  if (file.size > MAX_BYTES) return err("VALIDATE", `檔案超過 ${MAX_BYTES / 1048576}MB 上限`, 413, rid);
+  const html = await file.text();
+  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
+    return err("VALIDATE", "內容不像 HTML 文件", 400, rid);
+
+  let icons = null;
+  const icon180 = form.get("icon180"), icon512 = form.get("icon512");
+  if ((icon180 && typeof icon180 !== "string") || (icon512 && typeof icon512 !== "string")) {
+    if (!icon180 || typeof icon180 === "string" || !icon512 || typeof icon512 === "string")
+      return err("ICON_VALIDATE", "圖標不完整，請重新選擇圖片", 400, rid);
+    if (icon180.size > MAX_ICON_BYTES || icon512.size > MAX_ICON_BYTES)
+      return err("ICON_TOO_LARGE", "圖標超過 512KB 上限", 413, rid);
+    const icon180Bytes = new Uint8Array(await icon180.arrayBuffer());
+    const icon512Bytes = new Uint8Array(await icon512.arrayBuffer());
+    if (!validatePngIcon(icon180Bytes, 180) || !validatePngIcon(icon512Bytes, 512))
+      return err("ICON_VALIDATE", "圖標必須是 180x180 與 512x512 PNG", 400, rid);
+    icons = { icon180Bytes, icon512Bytes };
+  }
+
+  const projectId = form.get("projectId");
+  const title = (form.get("title") || "").toString().trim().slice(0, 120) || null;
+  const note = (form.get("note") || "").toString().trim().slice(0, 200);
+  try {
+    if (projectId) {
+      const existing = await getMeta(env, String(projectId));
+      if (!existing || existing.deleted) return err("VALIDATE", "專案不存在", 404, rid);
+      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "無權更新此專案", 403, rid);
+      const meta = await publishVersion(env, p, {
+        id: existing.id, existingMeta: existing, html, fileSize: file.size,
+        fileName: file.name, title, note, icons,
+        expectedRev: form.get("expectedRev") || null,
+      });
+      return json({ ok: true, id: meta.id, title: meta.title, version: meta.currentVersion,
+        rev: meta.rev, url: `${appsOrigin(env)}/a/${meta.id}`,
+        warnings: relativeRefWarnings(html) });
+    }
+    const id = newAppId();
+    const meta = await publishVersion(env, p, {
+      id, existingMeta: null, html, fileSize: file.size, fileName: file.name,
+      title, note, icons,
+    });
+    return json({ ok: true, id, title: meta.title, size: file.size, version: 1,
+      icon: !!icons, sha256_prefix: meta.sha256.slice(0, 12),
+      url: `${appsOrigin(env)}/a/${id}`, warnings: relativeRefWarnings(html) });
+  } catch (e) {
+    if (e.code === "CONFLICT")
+      return err("CONFLICT", "專案已被其他操作更新，請重新整理後再試", 409, rid);
+    if (e.message === "STORE_VERIFY")
+      return err("STORE", "寫入後讀回驗證失敗，請重試", 503, rid);
+    throw e;
+  }
 }
 
-const PAGE = `<!DOCTYPE html>
-<html lang="zh-Hant"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>HTML 上傳</title>
-<style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px;background:#111;color:#eee}
-input,button{font-size:17px;padding:12px;border-radius:10px;border:1px solid #444;background:#222;color:#eee;width:100%;box-sizing:border-box;margin:8px 0}
-button{background:#0a84ff;border:none;font-weight:600}
-#out{word-break:break-all;margin-top:16px;line-height:1.6}a{color:#64d2ff}</style></head>
-<body><h2>上傳 HTML，變成主畫面 App</h2>
-<input id="pw" type="password" placeholder="上傳密碼" autocomplete="current-password">
-<input id="f" type="file" accept=".html,.htm,text/html">
-<label>自訂圖標（選填）<input id="icon" type="file" accept="image/*"></label>
-<label>圖標背景色 <input id="bg" type="color" value="#111111" style="width:80px;padding:4px"></label>
-<img id="prev" alt="" style="display:none;width:90px;height:90px;border-radius:20px;margin:8px 0">
-<button id="go">上傳並產生連結</button>
-<div id="out"></div>
-<script>
-const out=document.getElementById('out');
-let iconBlobs=null;
-async function normalizeIcon(file,bg){
-  const bmp=await createImageBitmap(file).catch(()=>null);
-  let img=bmp;
-  if(!img){img=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=URL.createObjectURL(file);});}
-  const w=img.width,h=img.height,side=Math.min(w,h),sx=(w-side)/2,sy=(h-side)/2;
-  const make=async(size)=>{const c=document.createElement('canvas');c.width=c.height=size;const x=c.getContext('2d');
-    x.fillStyle=bg;x.fillRect(0,0,size,size);x.drawImage(img,sx,sy,side,side,0,0,size,size);
-    return new Promise(r=>c.toBlob(r,'image/png'));};
-  return {icon180:await make(180),icon512:await make(512)};
+async function guardLastAdmin(env, target, rid) {
+  if (target.role !== "admin" || target.disabled) return null;
+  let admins = 0;
+  for (const n of await listUsernames(env)) {
+    const u = await getUser(env, n);
+    if (u && u.role === "admin" && !u.disabled) admins++;
+  }
+  return admins <= 1 ? err("VALIDATE", "不可停用/刪除/降級最後一個管理員", 400, rid) : null;
 }
-async function refreshIcon(){
-  const file=document.getElementById('icon').files[0];
-  const prev=document.getElementById('prev');
-  if(!file){iconBlobs=null;prev.style.display='none';return;}
-  try{iconBlobs=await normalizeIcon(file,document.getElementById('bg').value);
-    prev.src=URL.createObjectURL(iconBlobs.icon180);prev.style.display='block';}
-  catch(e){iconBlobs=null;prev.style.display='none';out.textContent='圖標讀取失敗，請改選 JPG/PNG 圖片';}
-}
-document.getElementById('icon').onchange=refreshIcon;
-document.getElementById('bg').onchange=refreshIcon;
-document.getElementById('go').onclick=async()=>{
-  const pw=document.getElementById('pw').value;
-  const file=document.getElementById('f').files[0];
-  if(!file){out.textContent='請先選擇 HTML 檔案';return;}
-  out.textContent='上傳中…';
-  try{
-    let r=await fetch('/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({password:pw})});
-    if(!r.ok){const e=await r.json();out.textContent='登入失敗：'+e.error.code+'（'+e.error.request_id+'）';return;}
-    const fd=new FormData();fd.append('file',file);
-    if(iconBlobs){fd.append('icon180',iconBlobs.icon180,'icon.png');fd.append('icon512',iconBlobs.icon512,'icon-512.png');}
-    r=await fetch('/upload',{method:'POST',body:fd});
-    const d=await r.json();
-    if(!r.ok){out.textContent='上傳失敗：'+d.error.code+' '+d.error.message+'（'+d.error.request_id+'）';return;}
-    out.innerHTML='完成：<a href="'+d.url+'">'+d.url+'</a><br>用 Safari 開啟後，分享 → 加入主畫面。'+(d.warnings&&d.warnings.length?'<br>警告：檔案引用了本機相對路徑（'+d.warnings.join(', ')+'），單檔上傳無法包含這些檔案。':'');
-  }catch(e){out.textContent='網路錯誤：'+e.message;}
-};
-</script></body></html>`;
 
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const rid = newRequestId();
+    const path = url.pathname;
     try {
-      if (url.pathname === "/healthz") return json({ ok: true, service: "upload", time: new Date().toISOString() });
-      if (url.pathname === "/" && req.method === "GET") {
-        return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-          "content-security-policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'" } });
+      if (path === "/healthz")
+        return json({ ok: true, service: "upload", version: "1.2.0", time: new Date().toISOString() });
+      if ((path === "/" || path === "/admin") && req.method === "GET")
+        return pageResponse(env);
+
+      if (path === "/api/bootstrap-status" && req.method === "GET") {
+        const names = await listUsernames(env);
+        return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: legacyEnabled(env) });
       }
-      if (url.pathname === "/login" && req.method === "POST") {
-        const { password } = await req.json().catch(() => ({}));
-        if (!env.UPLOAD_PASSWORD || password !== env.UPLOAD_PASSWORD)
+
+      // First admin: only when no accounts exist, gated by the legacy password.
+      if (path === "/api/setup" && req.method === "POST") {
+        if (!csrfOk(req)) return err("CSRF", "缺少安全標頭或來源不符", 403, rid);
+        if ((await listUsernames(env)).length > 0)
+          return err("FORBIDDEN", "初始設定已完成", 403, rid);
+        const { legacyPassword, username, password } = await readJson(req);
+        if (!(await legacyPasswordOk(env, legacyPassword)))
+          return err("AUTH", "舊密碼錯誤", 401, rid);
+        if (!validUsername(username)) return err("VALIDATE", "帳號格式不符（英數/._-，2-32 字）", 400, rid);
+        if (!validPassword(password)) return err("VALIDATE", "密碼至少 10 字", 400, rid);
+        const user = {
+          username, role: "admin", disabled: false, sessionVersion: 1,
+          mustChangePassword: false, pw: await hashPassword(env, password),
+          createdAt: new Date().toISOString(), createdBy: "(setup)", lastLoginAt: null,
+        };
+        await saveUser(env, user);
+        await audit(env, username, "account.setup", {});
+        return json({ ok: true, principal: { username, role: "admin" } }, 200,
+          { "set-cookie": await createSession(env, user) });
+      }
+
+      if (path === "/api/login" && req.method === "POST") {
+        if (!csrfOk(req)) return err("CSRF", "缺少安全標頭或來源不符", 403, rid);
+        const { username, password } = await readJson(req);
+        const name = String(username || "");
+        const limit = await rateLimitState(req, env, name);
+        if (limit.locked)
+          return err("RATE_LIMIT", `嘗試次數過多，請 ${Math.ceil(limit.retryAfterMs / 60000)} 分鐘後再試`, 429, rid);
+        const user = validUsername(name) ? await getUser(env, name) : null;
+        const ok = user && !user.disabled &&
+          (await verifyPassword(env, String(password || ""), user.pw));
+        if (!ok) {
+          if (!user) await verifyPassword(env, String(password || ""), null);
+          await recordLoginFailure(req, env, name);
+          await audit(env, name || "(unknown)", "login.fail", {});
+          return err("AUTH", "帳號或密碼錯誤", 401, rid);
+        }
+        await clearLoginFailures(req, env, name);
+        user.lastLoginAt = new Date().toISOString();
+        await saveUser(env, user);
+        await audit(env, name, "login.ok", {});
+        return json({ ok: true, principal: { username: name, role: user.role,
+          mustChangePassword: !!user.mustChangePassword } }, 200,
+          { "set-cookie": await createSession(env, user) });
+      }
+
+      // Legacy password login (migration period; disable via LEGACY_LOGIN=off).
+      if (path === "/login" && req.method === "POST") {
+        if (!csrfOk(req)) return err("CSRF", "缺少安全標頭或來源不符", 403, rid);
+        const { password } = await readJson(req);
+        if (!(await legacyPasswordOk(env, password)))
           return err("AUTH", "密碼錯誤", 401, rid);
-        const token = await authToken(env);
-        return json({ ok: true }, 200, {
-          "set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`,
-        });
+        return json({ ok: true }, 200, { "set-cookie": await legacyCookie(env) });
       }
-      if (url.pathname === "/upload" && req.method === "POST") {
-        if (!(await isAuthed(req, env))) return err("AUTH", "未登入或密碼錯誤", 401, rid);
-        const form = await req.formData().catch(() => null);
-        const file = form && form.get("file");
-        if (!file || typeof file === "string") return err("VALIDATE", "缺少檔案", 400, rid);
-        if (!/\.html?$/i.test(file.name || "")) return err("VALIDATE", "只接受 .html / .htm 檔案", 400, rid);
-        if (file.size === 0) return err("VALIDATE", "空檔案", 400, rid);
-        if (file.size > MAX_BYTES) return err("VALIDATE", `檔案超過 ${MAX_BYTES / 1048576}MB 上限`, 413, rid);
-        const html = await file.text();
-        if (!/<(!doctype|html|head|body)[\s>]/i.test(html)) return err("VALIDATE", "內容不像 HTML 文件", 400, rid);
-        const icon180 = form.get("icon180");
-        const icon512 = form.get("icon512");
-        let icon180Bytes = null, icon512Bytes = null, iconSha = null;
-        if ((icon180 && typeof icon180 !== "string") || (icon512 && typeof icon512 !== "string")) {
-          if (!icon180 || typeof icon180 === "string" || !icon512 || typeof icon512 === "string")
-            return err("ICON_VALIDATE", "圖標不完整，請重新選擇圖片", 400, rid);
-          if (icon180.size > MAX_ICON_BYTES || icon512.size > MAX_ICON_BYTES)
-            return err("ICON_TOO_LARGE", "圖標超過 512KB 上限", 413, rid);
-          icon180Bytes = new Uint8Array(await icon180.arrayBuffer());
-          icon512Bytes = new Uint8Array(await icon512.arrayBuffer());
-          if (!validatePngIcon(icon180Bytes, 180) || !validatePngIcon(icon512Bytes, 512))
-            return err("ICON_VALIDATE", "圖標必須是 180x180 與 512x512 PNG", 400, rid);
-          iconSha = await sha256BytesHex(icon180Bytes);
-        }
-        const id = newAppId();
-        const title = extractTitle(html, (file.name || "Web App").replace(/\.html?$/i, ""));
-        const sha = await sha256Hex(html);
-        const meta = { id, title, size: file.size, sha256: sha, createdAt: new Date().toISOString(), deleted: false,
-          ...(iconSha ? { icon: true, iconSha } : {}) };
-        await env.APPS_KV.put(`html:${id}`, html);
-        if (iconSha) {
-          await env.APPS_KV.put(`icon180:${id}`, icon180Bytes);
-          await env.APPS_KV.put(`icon512:${id}`, icon512Bytes);
-          const backIcon = await env.APPS_KV.get(`icon180:${id}`, "arrayBuffer");
-          if (!backIcon || (await sha256BytesHex(new Uint8Array(backIcon))) !== iconSha)
-            return err("ICON_STORE", "圖標寫入後讀回驗證失敗，請重試", 503, rid);
-        }
-        await env.APPS_KV.put(`meta:${id}`, JSON.stringify(meta));
-        const back = await env.APPS_KV.get(`html:${id}`);
-        if (!back || (await sha256Hex(back)) !== sha)
-          return err("STORE", "寫入後讀回驗證失敗，請重試", 503, rid);
-        const origin = env.APPS_ORIGIN || "";
-        return json({ ok: true, id, title, size: file.size, icon: !!iconSha, sha256_prefix: sha.slice(0, 12),
-          url: `${origin}/a/${id}`, warnings: relativeRefWarnings(html) });
+
+      if (path === "/api/me" && req.method === "GET") {
+        const auth = await requireAuth(req, env, rid);
+        if (auth.response) return auth.response;
+        return json({ ok: true, principal: auth.principal });
       }
-      const del = url.pathname.match(/^\/a\/([A-Za-z0-9_-]{16,})$/);
+
+      if (path === "/api/logout" && req.method === "POST") {
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        await destroySession(req, env);
+        const headers = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        for (const c of clearCookies()) headers.append("set-cookie", c);
+        return new Response(JSON.stringify({ ok: true }), { headers });
+      }
+
+      if (path === "/api/change-password" && req.method === "POST") {
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        if (auth.principal.legacy)
+          return err("VALIDATE", "舊密碼登入無法變更密碼，請先建立帳號", 400, rid);
+        const { current, next } = await readJson(req);
+        if (!validPassword(next)) return err("VALIDATE", "新密碼至少 10 字", 400, rid);
+        const user = await getUser(env, auth.principal.username);
+        if (!(await verifyPassword(env, String(current || ""), user.pw)))
+          return err("AUTH", "目前密碼錯誤", 401, rid);
+        user.pw = await hashPassword(env, next);
+        user.mustChangePassword = false;
+        user.sessionVersion = (user.sessionVersion || 1) + 1;
+        await saveUser(env, user);
+        await audit(env, user.username, "account.change-password", {});
+        return json({ ok: true }, 200, { "set-cookie": await createSession(env, user) });
+      }
+
+      if (path === "/upload" && req.method === "POST") return handleUpload(req, env, rid);
+
+      if (path === "/api/projects" && req.method === "GET") {
+        const auth = await requireAuth(req, env, rid);
+        if (auth.response) return auth.response;
+        return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
+      }
+
+      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download)?$/);
+      if (proj) {
+        const [, id, sub] = proj;
+        const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
+        if (auth.response) return auth.response;
+        const meta = await getMeta(env, id);
+        if (!meta || meta.deleted) return err("VALIDATE", "專案不存在", 404, rid);
+        if (!canAccessProject(auth.principal, meta))
+          return err("FORBIDDEN", "無權存取此專案", 403, rid);
+        if (!sub && req.method === "GET") {
+          const migrated = await ensureMigrated(env, meta);
+          return json({ ok: true, project: publicMeta(migrated, appsOrigin(env)),
+            versions: publicVersions(migrated) });
+        }
+        if (sub === "/download" && req.method === "GET") {
+          const m = normalizeMeta(meta);
+          const html = await env.APPS_KV.get(
+            meta.versions ? `html:${id}:v${m.currentVersion}` : `html:${id}`);
+          if (!html) return err("STORE", "內容暫時不可用", 503, rid);
+          return new Response(html, { headers: {
+            "content-type": "text/html; charset=utf-8",
+            "content-disposition": `attachment; filename="${id}.html"`,
+            "cache-control": "no-store", "x-content-type-options": "nosniff",
+          } });
+        }
+        if (!sub && req.method === "PATCH") {
+          const body = await readJson(req);
+          const m = await ensureMigrated(env, meta);
+          if (body.expectedRev != null && Number(body.expectedRev) !== (m.rev || 1))
+            return err("CONFLICT", "專案已被其他操作更新，請重新整理", 409, rid);
+          if (typeof body.title === "string" && body.title.trim())
+            m.title = body.title.trim().slice(0, 120);
+          if (typeof body.disabled === "boolean") m.disabled = body.disabled;
+          m.rev = (m.rev || 1) + 1;
+          m.updatedAt = new Date().toISOString();
+          await saveMeta(env, m);
+          await audit(env, auth.principal.username, "project.patch",
+            { id, disabled: m.disabled, title: m.title });
+          return json({ ok: true, project: publicMeta(m, appsOrigin(env)) });
+        }
+        if (!sub && req.method === "DELETE") {
+          await deleteProject(env, auth.principal, meta);
+          return json({ ok: true, id, deleted: true });
+        }
+        if (sub === "/rollback" && req.method === "POST") {
+          const body = await readJson(req);
+          try {
+            const m = await rollbackVersion(env, auth.principal, meta, body.version, body.expectedRev);
+            if (!m) return err("VALIDATE", "版本不存在", 404, rid);
+            return json({ ok: true, project: publicMeta(m, appsOrigin(env)),
+              versions: publicVersions(m) });
+          } catch (e) {
+            if (e.code === "CONFLICT")
+              return err("CONFLICT", "專案已被其他操作更新，請重新整理", 409, rid);
+            throw e;
+          }
+        }
+        return err("VALIDATE", "路徑不存在", 404, rid);
+      }
+
+      const del = path.match(/^\/a\/([A-Za-z0-9_-]{16,})$/);
       if (del && req.method === "DELETE") {
-        if (!(await isAuthed(req, env))) return err("AUTH", "未登入或密碼錯誤", 401, rid);
-        const id = del[1];
-        const metaRaw = await env.APPS_KV.get(`meta:${id}`);
-        if (!metaRaw) return err("VALIDATE", "連結不存在", 404, rid);
-        const meta = JSON.parse(metaRaw);
-        meta.deleted = true;
-        await env.APPS_KV.put(`meta:${id}`, JSON.stringify(meta));
-        await env.APPS_KV.delete(`html:${id}`);
-        await env.APPS_KV.delete(`icon180:${id}`);
-        await env.APPS_KV.delete(`icon512:${id}`);
-        return json({ ok: true, id, deleted: true });
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        const meta = await getMeta(env, del[1]);
+        if (!meta) return err("VALIDATE", "連結不存在", 404, rid);
+        if (!canAccessProject(auth.principal, meta))
+          return err("FORBIDDEN", "無權刪除此專案", 403, rid);
+        await deleteProject(env, auth.principal, meta);
+        return json({ ok: true, id: del[1], deleted: true });
       }
+
+      if (path.startsWith("/api/admin/")) {
+        const auth = await requireAuth(req, env, rid,
+          { role: "admin", mutation: req.method !== "GET" });
+        if (auth.response) return auth.response;
+        const p = auth.principal;
+
+        if (path === "/api/admin/stats" && req.method === "GET")
+          return json({ ok: true, stats: await storageStats(env) });
+
+        if (path === "/api/admin/audit" && req.method === "GET") {
+          const listed = await env.APPS_KV.list({ prefix: "audit:", limit: 1000 });
+          const names = listed.keys.map((k) => k.name).sort().reverse().slice(0, 50);
+          const events = [];
+          for (const n of names) {
+            const raw = await env.APPS_KV.get(n);
+            if (raw) events.push(JSON.parse(raw));
+          }
+          return json({ ok: true, events });
+        }
+
+        if (path === "/api/admin/users" && req.method === "GET") {
+          const users = [];
+          for (const n of await listUsernames(env)) {
+            const u = await getUser(env, n);
+            if (u) users.push(publicUser(u));
+          }
+          return json({ ok: true, users });
+        }
+        if (path === "/api/admin/users" && req.method === "POST") {
+          const { username, password, role } = await readJson(req);
+          if (!validUsername(username)) return err("VALIDATE", "帳號格式不符（英數/._-，2-32 字）", 400, rid);
+          if (!validPassword(password)) return err("VALIDATE", "密碼至少 10 字", 400, rid);
+          if (!["admin", "user"].includes(role)) return err("VALIDATE", "角色不符", 400, rid);
+          if (await getUser(env, username)) return err("CONFLICT", "帳號已存在", 409, rid);
+          const user = {
+            username, role, disabled: false, sessionVersion: 1, mustChangePassword: true,
+            pw: await hashPassword(env, password),
+            createdAt: new Date().toISOString(), createdBy: p.username, lastLoginAt: null,
+          };
+          await saveUser(env, user);
+          await audit(env, p.username, "account.create", { username, role });
+          return json({ ok: true, user: publicUser(user) });
+        }
+        const userPath = path.match(/^\/api\/admin\/users\/([A-Za-z0-9_.-]{2,32})$/);
+        if (userPath && (req.method === "PATCH" || req.method === "DELETE")) {
+          const target = await getUser(env, userPath[1]);
+          if (!target) return err("VALIDATE", "帳號不存在", 404, rid);
+          if (req.method === "DELETE") {
+            if (target.username === p.username)
+              return err("VALIDATE", "不可刪除自己的帳號", 400, rid);
+            const guard = await guardLastAdmin(env, target, rid);
+            if (guard) return guard;
+            await removeUser(env, target.username);
+            await audit(env, p.username, "account.delete", { username: target.username });
+            return json({ ok: true, deleted: target.username });
+          }
+          const body = await readJson(req);
+          const demoting = body.role && body.role !== "admin" && target.role === "admin";
+          const disabling = body.disabled === true && !target.disabled;
+          if ((demoting || disabling) && target.username === p.username)
+            return err("VALIDATE", "不可停用或降級自己", 400, rid);
+          if (demoting || disabling) {
+            const guard = await guardLastAdmin(env, target, rid);
+            if (guard) return guard;
+          }
+          if (body.role && ["admin", "user"].includes(body.role)) target.role = body.role;
+          if (typeof body.disabled === "boolean") target.disabled = body.disabled;
+          if (body.password) {
+            if (!validPassword(body.password)) return err("VALIDATE", "密碼至少 10 字", 400, rid);
+            target.pw = await hashPassword(env, body.password);
+            target.mustChangePassword = true;
+          }
+          target.sessionVersion = (target.sessionVersion || 1) + 1;
+          await saveUser(env, target);
+          await audit(env, p.username, "account.update",
+            { username: target.username, role: target.role, disabled: target.disabled });
+          return json({ ok: true, user: publicUser(target) });
+        }
+        return err("VALIDATE", "路徑不存在", 404, rid);
+      }
+
       return err("VALIDATE", "路徑不存在", 404, rid);
     } catch (e) {
       return err("STORE", "伺服器錯誤：" + e.message, 500, rid);
