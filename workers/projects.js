@@ -19,12 +19,25 @@ export const iconKeyFor = (kind, id, version) =>
   `${kind}:${id}:v${version ? version.iconVersion : 1}`;
 
 export async function getMeta(env, id) {
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const row = await env.DB.prepare("SELECT meta_json FROM projects WHERE id=?").bind(id).first();
+      if (row) return JSON.parse(row.meta_json);
+    } catch {}
+  }
   const raw = await env.APPS_KV.get(`meta:${id}`);
   if (!raw) return null;
   try { return JSON.parse(raw); } catch { return null; } // corrupt meta: absent
 }
-export const saveMeta = (env, meta) =>
-  env.APPS_KV.put(`meta:${meta.id}`, JSON.stringify(meta));
+export async function saveMeta(env, meta) {
+  await env.APPS_KV.put(`meta:${meta.id}`, JSON.stringify(meta));
+  if (env.DB) { // D1 shadow dual-write; KV remains source of truth
+    try { await env.DB.prepare("INSERT OR REPLACE INTO projects VALUES (?,?,?,?,?,?,?,?,?)")
+      .bind(meta.id, meta.owner || null, meta.title || null, meta.slug || null,
+        meta.disabled ? 1 : 0, meta.deleted ? 1 : 0, meta.expiresAt || null,
+        meta.updatedAt || null, JSON.stringify(meta)).run(); } catch {}
+  }
+}
 
 export const currentVersion = (meta) =>
   meta.versions ? meta.versions.find((v) => v.v === meta.currentVersion) : null;

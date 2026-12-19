@@ -170,6 +170,7 @@ async function audit(env, actor, action, detail = {}) {
       action,
       detail
     }), { expirationTtl: AUDIT_TTL });
+    if (env.DB) await env.DB.prepare("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)").bind((/* @__PURE__ */ new Date()).toISOString(), actor, action, JSON.stringify(detail)).run();
   } catch {
   }
 }
@@ -344,6 +345,13 @@ var randSuffix = () => [...crypto.getRandomValues(new Uint8Array(6))].map((b) =>
 var blobKeyFor = (id, version) => version && version.blob || `html:${id}:v${version ? version.v : 1}`;
 var iconKeyFor = (kind, id, version) => version && (kind === "icon180" ? version.iconKey180 : version.iconKey512) || `${kind}:${id}:v${version ? version.iconVersion : 1}`;
 async function getMeta(env, id) {
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const row = await env.DB.prepare("SELECT meta_json FROM projects WHERE id=?").bind(id).first();
+      if (row) return JSON.parse(row.meta_json);
+    } catch {
+    }
+  }
   const raw = await env.APPS_KV.get(`meta:${id}`);
   if (!raw) return null;
   try {
@@ -352,7 +360,25 @@ async function getMeta(env, id) {
     return null;
   }
 }
-var saveMeta = (env, meta) => env.APPS_KV.put(`meta:${meta.id}`, JSON.stringify(meta));
+async function saveMeta(env, meta) {
+  await env.APPS_KV.put(`meta:${meta.id}`, JSON.stringify(meta));
+  if (env.DB) {
+    try {
+      await env.DB.prepare("INSERT OR REPLACE INTO projects VALUES (?,?,?,?,?,?,?,?,?)").bind(
+        meta.id,
+        meta.owner || null,
+        meta.title || null,
+        meta.slug || null,
+        meta.disabled ? 1 : 0,
+        meta.deleted ? 1 : 0,
+        meta.expiresAt || null,
+        meta.updatedAt || null,
+        JSON.stringify(meta)
+      ).run();
+    } catch {
+    }
+  }
+}
 var currentVersion = (meta) => meta.versions ? meta.versions.find((v) => v.v === meta.currentVersion) : null;
 function normalizeMeta(meta) {
   if (meta.versions) return meta;

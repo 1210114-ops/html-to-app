@@ -92,6 +92,8 @@ export async function audit(env, actor, action, detail = {}) {
     await env.APPS_KV.put(key, JSON.stringify({
       at: new Date().toISOString(), actor, action, detail,
     }), { expirationTtl: AUDIT_TTL });
+    if (env.DB) await env.DB.prepare("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)")
+      .bind(new Date().toISOString(), actor, action, JSON.stringify(detail)).run();
   } catch {}
 }
 
