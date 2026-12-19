@@ -1,5 +1,5 @@
 // workers/shared.js
-var VERSION = "2.4.0";
+var VERSION = "2.3.1.1";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
