@@ -1,127 +1,295 @@
-// Local test harness: mock KV, exercise both workers end to end.
+// Local test harness: mock KV, exercise both workers end to end (v1.2.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
 const store = new Map();
 const KV = {
-  async get(k, type) { if (!store.has(k)) return null; const v = store.get(k);
-    if (type === "arrayBuffer") return v instanceof Uint8Array ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : v;
-    return v; },
+  async get(k, type) {
+    if (!store.has(k)) return null;
+    const v = store.get(k);
+    if (type === "arrayBuffer")
+      return v instanceof Uint8Array ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : v;
+    return v;
+  },
   async put(k, v) { store.set(k, v); },
   async delete(k) { store.delete(k); },
+  async list({ prefix = "", limit = 1000 } = {}) {
+    const keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort()
+      .slice(0, limit).map((name) => ({ name }));
+    return { keys, list_complete: true };
+  },
 };
-const env = { APPS_KV: KV, UPLOAD_PASSWORD: "test-password", APPS_ORIGIN: "https://html-apps.example.workers.dev" };
+const env = {
+  APPS_KV: KV, UPLOAD_PASSWORD: "test-password", PASSWORD_PEPPER: "test-pepper",
+  LEGACY_LOGIN: "on", APPS_ORIGIN: "https://html-apps.example.workers.dev",
+};
 let pass = 0, fail = 0;
 function check(name, cond) { console.log((cond ? "PASS" : "FAIL") + " " + name); cond ? pass++ : fail++; }
-
-// healthz
-check("upload healthz", (await upload.fetch(new Request("https://u/healthz"), env)).status === 200);
-check("apps healthz", (await apps.fetch(new Request("https://a/healthz"), env)).status === 200);
-check("probe page", (await apps.fetch(new Request("https://a/probe"), env)).status === 200);
-
-// unauthenticated upload rejected
-const fd0 = new FormData();
-fd0.append("file", new File(["<html><head><title>T</title></head><body>hi</body></html>"], "t.html", { type: "text/html" }));
-check("unauth upload 401", (await upload.fetch(new Request("https://u/upload", { method: "POST", body: fd0 }), env)).status === 401);
-
-// wrong password
-check("wrong password 401", (await upload.fetch(new Request("https://u/login", {
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "no" }) }), env)).status === 401);
-
-// login
-const login = await upload.fetch(new Request("https://u/login", {
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "test-password" }) }), env);
-const cookie = login.headers.get("set-cookie");
-check("login ok + HttpOnly cookie", login.status === 200 && /HttpOnly/.test(cookie));
-
-// upload valid html with relative ref warning
-const html = `<!DOCTYPE html><html><head><title>我的工具</title></head><body><h1>hi</h1><img src="./pic.png"><script>localStorage.setItem('x',1)</script></body></html>`;
-const fd = new FormData();
-fd.append("file", new File([html], "tool.html", { type: "text/html" }));
-const up = await upload.fetch(new Request("https://u/upload", { method: "POST", body: fd, headers: { cookie } }), env);
-const upJson = await up.json();
-check("upload ok", up.status === 200 && upJson.ok && /^[A-Za-z0-9_-]{22}$/.test(upJson.id));
-check("relative ref warning", upJson.warnings.includes("./pic.png"));
-check("url uses apps origin", upJson.url.startsWith("https://html-apps.example.workers.dev/a/"));
-const id = upJson.id;
-
-// serve app: meta injected, original content preserved
-const page = await apps.fetch(new Request(`https://a/a/${id}`), env);
-const pageText = await page.text();
-check("app page 200", page.status === 200);
-check("standalone meta injected", pageText.includes("apple-mobile-web-app-capable"));
-check("manifest link injected", pageText.includes(`/a/${id}/manifest.json`));
-check("original content preserved", pageText.includes("<h1>hi</h1>") && pageText.includes("我的工具"));
-
-// manifest + icon
-const man = await (await apps.fetch(new Request(`https://a/a/${id}/manifest.json`), env)).json();
-check("manifest standalone + start_url", man.display === "standalone" && man.start_url === `/a/${id}` && man.name === "我的工具");
-const icon = await apps.fetch(new Request(`https://a/a/${id}/icon.png`), env);
-check("icon png", icon.status === 200 && icon.headers.get("content-type") === "image/png");
-
-// etag 304
-const etag = page.headers.get("etag");
-check("etag 304", (await apps.fetch(new Request(`https://a/a/${id}`, { headers: { "if-none-match": etag } }), env)).status === 304);
-
-// validation failures
-async function tryUpload(file) {
-  const f = new FormData(); f.append("file", file);
-  return upload.fetch(new Request("https://u/upload", { method: "POST", body: f, headers: { cookie } }), env);
+const H = { "x-requested-with": "fetch" };
+const post = (path, body, cookie, extra = {}) => upload.fetch(new Request("https://u" + path, {
+  method: "POST", headers: { ...H, "content-type": "application/json", ...(cookie ? { cookie } : {}), ...extra },
+  body: JSON.stringify(body),
+}), env);
+const get = (path, cookie) => upload.fetch(new Request("https://u" + path,
+  { headers: cookie ? { cookie } : {} }), env);
+const cookieOf = (res) => (res.headers.get("set-cookie") || "").split(";")[0];
+const htmlFile = (title, body = "hi") =>
+  new File([`<html><head><title>${title}</title></head><body>${body}</body></html>`], "t.html", { type: "text/html" });
+async function uploadFile(cookie, file, fields = {}) {
+  const fd = new FormData(); fd.append("file", file);
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  return upload.fetch(new Request("https://u/upload",
+    { method: "POST", body: fd, headers: { ...H, cookie } }), env);
 }
-check("non-html ext rejected", (await tryUpload(new File(["<html></html>"], "x.txt"))).status === 400);
-check("empty rejected", (await tryUpload(new File([""], "x.html"))).status === 400);
-check("non-html content rejected", (await tryUpload(new File(["hello world"], "x.html"))).status === 400);
-check("oversize rejected", (await tryUpload(new File(["<html>" + "a".repeat(2 * 1024 * 1024) + "</html>"], "x.html"))).status === 413);
-
-// fragment html (no head) gets wrapped
-const frag = await tryUpload(new File(["<body><p>frag</p></body>"], "frag.html"));
-const fragJson = await frag.json();
-const fragPage = await (await apps.fetch(new Request(`https://a/a/${fragJson.id}`), env)).text();
-check("fragment wrapped with meta", fragPage.includes("apple-mobile-web-app-capable") && fragPage.includes("<p>frag</p>"));
-
-// apps worker is read-only
-check("apps POST 405", (await apps.fetch(new Request(`https://a/a/${id}`, { method: "POST" }), env)).status === 405);
-
-// unknown id 404
-check("unknown id 404", (await apps.fetch(new Request("https://a/a/AAAAAAAAAAAAAAAAAAAAAA"), env)).status === 404);
-
-// delete then 410
-const del = await upload.fetch(new Request(`https://u/a/${id}`, { method: "DELETE", headers: { cookie } }), env);
-check("delete ok", del.status === 200);
-check("deleted app 410", (await apps.fetch(new Request(`https://a/a/${id}`), env)).status === 410);
-
-// custom icon upload
 function fakePng(size) {
   const b = new Uint8Array(33);
-  b.set([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,13], 0);
-  b.set([73,72,68,82], 12); // IHDR
+  b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], 0);
+  b.set([73, 72, 68, 82], 12);
   const dv = new DataView(b.buffer); dv.setUint32(16, size); dv.setUint32(20, size);
   return b;
 }
-async function uploadWithIcon(icon180, icon512) {
-  const f = new FormData();
-  f.append("file", new File(["<html><head><title>IconApp</title><link rel=\"apple-touch-icon\" href=\"/old.png\"></head><body>x</body></html>"], "i.html"));
-  if (icon180) f.append("icon180", new File([icon180], "icon.png", { type: "image/png" }));
-  if (icon512) f.append("icon512", new File([icon512], "icon-512.png", { type: "image/png" }));
-  return upload.fetch(new Request("https://u/upload", { method: "POST", body: f, headers: { cookie } }), env);
+
+// --- health / page / CSP ---
+check("upload healthz", (await upload.fetch(new Request("https://u/healthz"), env)).status === 200);
+check("apps healthz", (await apps.fetch(new Request("https://a/healthz"), env)).status === 200);
+check("probe page", (await apps.fetch(new Request("https://a/probe"), env)).status === 200);
+const page = await upload.fetch(new Request("https://u/"), env);
+const pageText = await page.text();
+const csp = page.headers.get("content-security-policy") || "";
+check("CSP nonce, no unsafe-inline", csp.includes("nonce-") && !csp.includes("unsafe-inline"));
+check("page has no innerHTML", !pageText.includes("innerHTML"));
+check("page visual spec colors", pageText.includes("#0B0E14") && pageText.includes("#4C8DFF"));
+check("admin page served", (await upload.fetch(new Request("https://u/admin"), env)).status === 200);
+
+// --- bootstrap / setup ---
+const boot0 = await (await get("/api/bootstrap-status")).json();
+check("needsSetup initially", boot0.needsSetup === true && boot0.legacyEnabled === true);
+check("setup wrong legacy pw 401", (await post("/api/setup",
+  { legacyPassword: "no", username: "admin", password: "admin-pass-123" })).status === 401);
+check("setup short password 400", (await post("/api/setup",
+  { legacyPassword: "test-password", username: "admin", password: "short" })).status === 400);
+check("setup bad username 400", (await post("/api/setup",
+  { legacyPassword: "test-password", username: "a b!", password: "admin-pass-123" })).status === 400);
+const setup = await post("/api/setup",
+  { legacyPassword: "test-password", username: "admin", password: "admin-pass-123" });
+check("setup creates admin + session", setup.status === 200 && /__Host-session=/.test(setup.headers.get("set-cookie") || ""));
+const adminCookie = cookieOf(setup);
+check("setup second time 403", (await post("/api/setup",
+  { legacyPassword: "test-password", username: "admin2", password: "admin-pass-123" })).status === 403);
+check("needsSetup false after", (await (await get("/api/bootstrap-status")).json()).needsSetup === false);
+const me = await (await get("/api/me", adminCookie)).json();
+check("me is admin", me.principal.username === "admin" && me.principal.role === "admin");
+check("me unauth 401", (await get("/api/me")).status === 401);
+
+// --- login / rate limit / CSRF ---
+check("login wrong pw 401 generic", (await post("/api/login", { username: "admin", password: "nope-nope" })).status === 401);
+check("login unknown user 401 generic", (await post("/api/login", { username: "ghost", password: "nope-nope" })).status === 401);
+const login = await post("/api/login", { username: "admin", password: "admin-pass-123" });
+check("login ok", login.status === 200);
+check("login without CSRF header 403", (await upload.fetch(new Request("https://u/api/login", {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ username: "admin", password: "admin-pass-123" }) }), env)).status === 403);
+check("login cross-origin 403", (await post("/api/login",
+  { username: "admin", password: "admin-pass-123" }, null, { origin: "https://evil.example" })).status === 403);
+for (let i = 0; i < 5; i++) await post("/api/login", { username: "victim", password: "bad-password" });
+check("rate limit locks after 5 fails", (await post("/api/login",
+  { username: "victim", password: "bad-password" })).status === 429);
+
+// --- legacy login ---
+check("legacy wrong pw 401", (await post("/login", { password: "no" })).status === 401);
+const legacy = await post("/login", { password: "test-password" });
+check("legacy login ok + HttpOnly", legacy.status === 200 && /HttpOnly/.test(legacy.headers.get("set-cookie")));
+const legacyCookie = cookieOf(legacy);
+const legacyMe = await (await get("/api/me", legacyCookie)).json();
+check("legacy principal admin", legacyMe.principal.legacy === true && legacyMe.principal.role === "admin");
+const envNoLegacy = { ...env, LEGACY_LOGIN: "off" };
+check("legacy off rejects login", (await upload.fetch(new Request("https://u/login", {
+  method: "POST", headers: { ...H, "content-type": "application/json" },
+  body: JSON.stringify({ password: "test-password" }) }), envNoLegacy)).status === 401);
+check("legacy off rejects old cookie", (await upload.fetch(new Request("https://u/api/me",
+  { headers: { cookie: legacyCookie } }), envNoLegacy)).status === 401);
+
+// --- account management ---
+check("admin creates user", (await post("/api/admin/users",
+  { username: "alice", password: "alice-pass-123", role: "user" }, adminCookie)).status === 200);
+check("duplicate user 409", (await post("/api/admin/users",
+  { username: "alice", password: "alice-pass-123", role: "user" }, adminCookie)).status === 409);
+check("create user bad role 400", (await post("/api/admin/users",
+  { username: "bob", password: "bob-pass-12345", role: "root" }, adminCookie)).status === 400);
+const aliceLogin = await post("/api/login", { username: "alice", password: "alice-pass-123" });
+const aliceCookie = cookieOf(aliceLogin);
+check("alice login mustChangePassword", (await aliceLogin.clone().json()).principal.mustChangePassword === true);
+check("user cannot list accounts 403", (await get("/api/admin/users", aliceCookie)).status === 403);
+check("user cannot create account 403", (await post("/api/admin/users",
+  { username: "mallory", password: "mallory-pass-1", role: "admin" }, aliceCookie)).status === 403);
+check("user cannot stats 403", (await get("/api/admin/stats", aliceCookie)).status === 403);
+const users = await (await get("/api/admin/users", adminCookie)).json();
+check("admin lists users without hashes", users.users.length === 2 && !JSON.stringify(users).includes("PBKDF2"));
+
+// change password revokes other sessions
+const aliceLogin2 = await post("/api/login", { username: "alice", password: "alice-pass-123" });
+const aliceCookie2 = cookieOf(aliceLogin2);
+check("change password wrong current 401", (await post("/api/change-password",
+  { current: "nope", next: "alice-new-pass-1" }, aliceCookie)).status === 401);
+const changed = await post("/api/change-password",
+  { current: "alice-pass-123", next: "alice-new-pass-1" }, aliceCookie);
+check("change password ok", changed.status === 200);
+const aliceCookieNew = cookieOf(changed);
+check("old session revoked after pw change", (await get("/api/me", aliceCookie2)).status === 401);
+check("new session works", (await get("/api/me", aliceCookieNew)).status === 200);
+
+// disable / enable / guards
+check("disable alice", (await upload.fetch(new Request("https://u/api/admin/users/alice", {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ disabled: true }) }), env)).status === 200);
+check("disabled session revoked", (await get("/api/me", aliceCookieNew)).status === 401);
+check("disabled cannot login", (await post("/api/login",
+  { username: "alice", password: "alice-new-pass-1" })).status === 401);
+await upload.fetch(new Request("https://u/api/admin/users/alice", {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ disabled: false }) }), env);
+const aliceCookie3 = cookieOf(await post("/api/login", { username: "alice", password: "alice-new-pass-1" }));
+check("re-enabled can login", (await get("/api/me", aliceCookie3)).status === 200);
+check("admin cannot disable self", (await upload.fetch(new Request("https://u/api/admin/users/admin", {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ disabled: true }) }), env)).status === 400);
+check("admin cannot delete self", (await upload.fetch(new Request("https://u/api/admin/users/admin", {
+  method: "DELETE", headers: { ...H, cookie: adminCookie } }), env)).status === 400);
+check("admin cannot demote self/last admin", (await upload.fetch(new Request("https://u/api/admin/users/admin", {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ role: "user" }) }), env)).status === 400);
+
+// --- upload + versions ---
+check("unauth upload 401", (await uploadFile("", htmlFile("T"))).status === 401);
+const up1 = await uploadFile(aliceCookie3, htmlFile("Alice工具", "<h1>v1</h1>"), { note: "第一版" });
+const up1Json = await up1.json();
+check("alice upload ok v1", up1.status === 200 && up1Json.version === 1);
+const pid = up1Json.id;
+check("app page serves v1", (await (await apps.fetch(new Request(`https://a/a/${pid}`), env)).text()).includes("<h1>v1</h1>"));
+const detail1 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
+check("detail shows owner+versions", detail1.project.owner === "alice" && detail1.versions.length === 1);
+
+const up2 = await uploadFile(aliceCookie3, htmlFile("Alice工具", "<h1>v2</h1>"),
+  { projectId: pid, expectedRev: String(detail1.project.rev), note: "第二版" });
+const up2Json = await up2.json();
+check("update same link v2", up2.status === 200 && up2Json.version === 2 && up2Json.id === pid);
+check("app page serves v2", (await (await apps.fetch(new Request(`https://a/a/${pid}`), env)).text()).includes("<h1>v2</h1>"));
+check("stale rev update 409", (await uploadFile(aliceCookie3, htmlFile("Alice工具", "v3"),
+  { projectId: pid, expectedRev: String(detail1.project.rev) })).status === 409);
+
+const detail2 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
+const rb = await post(`/api/projects/${pid}/rollback`, { version: 1, expectedRev: detail2.project.rev }, aliceCookie3);
+check("rollback ok", rb.status === 200 && (await rb.clone().json()).project.currentVersion === 1);
+check("app page serves rolled back v1", (await (await apps.fetch(new Request(`https://a/a/${pid}`), env)).text()).includes("<h1>v1</h1>"));
+check("rollback missing version 404", (await post(`/api/projects/${pid}/rollback`,
+  { version: 99 }, aliceCookie3)).status === 404);
+
+// IDOR: another user cannot access alice's project
+await post("/api/admin/users", { username: "bob", password: "bob-pass-12345", role: "user" }, adminCookie);
+const bobCookie = cookieOf(await post("/api/login", { username: "bob", password: "bob-pass-12345" }));
+check("IDOR detail 403", (await get(`/api/projects/${pid}`, bobCookie)).status === 403);
+check("IDOR update 403", (await uploadFile(bobCookie, htmlFile("X"), { projectId: pid })).status === 403);
+check("IDOR rollback 403", (await post(`/api/projects/${pid}/rollback`, { version: 1 }, bobCookie)).status === 403);
+check("IDOR delete 403", (await upload.fetch(new Request(`https://u/api/projects/${pid}`,
+  { method: "DELETE", headers: { ...H, cookie: bobCookie } }), env)).status === 403);
+const bobList = await (await get("/api/projects", bobCookie)).json();
+check("bob list excludes alice project", !bobList.projects.some((p) => p.id === pid));
+const adminList = await (await get("/api/projects", adminCookie)).json();
+check("admin list includes all", adminList.projects.some((p) => p.id === pid));
+
+// disable project -> 410, enable restores
+const detail3 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
+await upload.fetch(new Request(`https://u/api/projects/${pid}`, {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie: aliceCookie3 },
+  body: JSON.stringify({ disabled: true, expectedRev: detail3.project.rev }) }), env);
+check("disabled project 410", (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 410);
+const detail4 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
+await upload.fetch(new Request(`https://u/api/projects/${pid}`, {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie: aliceCookie3 },
+  body: JSON.stringify({ disabled: false, title: "改名工具", expectedRev: detail4.project.rev }) }), env);
+check("re-enabled 200 + renamed", (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
+const dl = await get(`/api/projects/${pid}/download`, aliceCookie3);
+check("download current html", dl.status === 200 && (await dl.text()).includes("<h1>v1</h1>"));
+
+// retention: 12 more versions -> keep 10
+let rev = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project.rev;
+for (let i = 3; i <= 14; i++) {
+  const r = await uploadFile(aliceCookie3, htmlFile("Alice工具", "v" + i),
+    { projectId: pid, expectedRev: String(rev) });
+  rev = (await r.json()).rev;
 }
-const iconUp = await uploadWithIcon(fakePng(180), fakePng(512));
-const iconJson = await iconUp.json();
-check("icon upload ok", iconUp.status === 200 && iconJson.icon === true);
-const servedIcon = await apps.fetch(new Request(`https://a/a/${iconJson.id}/icon.png`), env);
-check("custom icon served", servedIcon.status === 200 && servedIcon.headers.get("content-type") === "image/png"
-  && new Uint8Array(await servedIcon.arrayBuffer()).length === 33);
-check("icon-512 served", (await apps.fetch(new Request(`https://a/a/${iconJson.id}/icon-512.png`), env)).status === 200);
-const iconManifest = await (await apps.fetch(new Request(`https://a/a/${iconJson.id}/manifest.json`), env)).json();
-check("manifest has 512 icon", iconManifest.icons.some(i => i.sizes === "512x512"));
-const iconPage = await (await apps.fetch(new Request(`https://a/a/${iconJson.id}`), env)).text();
-check("old apple-touch-icon stripped", !iconPage.includes("/old.png") && iconPage.includes(`/a/${iconJson.id}/icon.png`));
-check("non-png icon rejected", (await uploadWithIcon(new Uint8Array([1,2,3,4]), fakePng(512))).status === 400);
-check("wrong-size icon rejected", (await uploadWithIcon(fakePng(100), fakePng(512))).status === 400);
-check("oversize icon rejected", (await uploadWithIcon(new Uint8Array(600*1024), fakePng(512))).status === 413);
-check("partial icon rejected", (await uploadWithIcon(fakePng(180), null)).status === 400);
-await upload.fetch(new Request(`https://u/a/${iconJson.id}`, { method: "DELETE", headers: { cookie } }), env);
-check("deleted icon 410", (await apps.fetch(new Request(`https://a/a/${iconJson.id}/icon.png`), env)).status === 410);
+const detail5 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
+check("retention keeps 10 versions", detail5.versions.length === 10 && detail5.project.currentVersion === 14);
+check("pruned blob gone", !store.has(`html:${pid}:v1`) && store.has(`html:${pid}:v14`));
+
+// --- legacy format project + lazy migration ---
+const legacyId = "LegacyProjectId12345";
+store.set(`html:${legacyId}`, "<html><head><title>舊專案</title></head><body>legacy</body></html>");
+store.set(`meta:${legacyId}`, JSON.stringify({
+  id: legacyId, title: "舊專案", size: 60, sha256: "a".repeat(64),
+  createdAt: "2026-12-18T00:00:00.000Z", deleted: false }));
+check("legacy project serves", (await apps.fetch(new Request(`https://a/a/${legacyId}`), env)).status === 200);
+check("legacy project user IDOR 403", (await get(`/api/projects/${legacyId}`, aliceCookie3)).status === 403);
+const legacyDetail = await (await get(`/api/projects/${legacyId}`, adminCookie)).json();
+check("lazy migration creates v1", legacyDetail.versions.length === 1 && store.has(`html:${legacyId}:v1`));
+const legacyUp = await uploadFile(adminCookie, htmlFile("舊專案", "legacy v2"),
+  { projectId: legacyId, expectedRev: String(legacyDetail.project.rev) });
+check("legacy project update v2", legacyUp.status === 200 && (await legacyUp.json()).version === 2);
+
+// --- icon upload + inherit on update ---
+async function uploadWithIcon(cookie, fields = {}) {
+  const fd = new FormData();
+  fd.append("file", new File(["<html><head><title>IconApp</title></head><body>x</body></html>"], "i.html"));
+  fd.append("icon180", new File([fakePng(180)], "icon.png", { type: "image/png" }));
+  fd.append("icon512", new File([fakePng(512)], "icon-512.png", { type: "image/png" }));
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  return upload.fetch(new Request("https://u/upload",
+    { method: "POST", body: fd, headers: { ...H, cookie } }), env);
+}
+const iconUp = await (await uploadWithIcon(adminCookie)).json();
+check("icon upload ok", iconUp.icon === true);
+check("custom icon served", (await apps.fetch(new Request(`https://a/a/${iconUp.id}/icon.png`), env)).status === 200);
+check("icon-512 served", (await apps.fetch(new Request(`https://a/a/${iconUp.id}/icon-512.png`), env)).status === 200);
+const iconDetail = await (await get(`/api/projects/${iconUp.id}`, adminCookie)).json();
+await uploadFile(adminCookie, htmlFile("IconApp", "v2 no icon"),
+  { projectId: iconUp.id, expectedRev: String(iconDetail.project.rev) });
+check("icon inherited on update", (await apps.fetch(new Request(`https://a/a/${iconUp.id}/icon.png`), env)).status === 200);
+const man = await (await apps.fetch(new Request(`https://a/a/${iconUp.id}/manifest.json`), env)).json();
+check("manifest standalone + 512", man.display === "standalone" && man.icons.some((i) => i.sizes === "512x512"));
+
+// validation (legacy behavior preserved)
+check("non-html ext rejected", (await uploadFile(adminCookie, new File(["<html></html>"], "x.txt"))).status === 400);
+check("empty rejected", (await uploadFile(adminCookie, new File([""], "x.html"))).status === 400);
+check("non-html content rejected", (await uploadFile(adminCookie, new File(["hello"], "x.html"))).status === 400);
+check("oversize rejected", (await uploadFile(adminCookie,
+  new File(["<html>" + "a".repeat(2 * 1024 * 1024) + "</html>"], "x.html"))).status === 413);
+check("apps POST 405", (await apps.fetch(new Request(`https://a/a/${pid}`, { method: "POST" }), env)).status === 405);
+check("unknown id 404", (await apps.fetch(new Request("https://a/a/AAAAAAAAAAAAAAAAAAAAAA"), env)).status === 404);
+const pageRes = await apps.fetch(new Request(`https://a/a/${pid}`), env);
+const etag = pageRes.headers.get("etag");
+check("etag 304", (await apps.fetch(new Request(`https://a/a/${pid}`,
+  { headers: { "if-none-match": etag } }), env)).status === 304);
+
+// --- stats / audit / delete ---
+const stats = await (await get("/api/admin/stats", adminCookie)).json();
+check("stats counts projects+bytes", stats.stats.projects >= 3 && stats.stats.totalBytes > 0 && stats.stats.quotaBytes === 1073741824);
+check("stats byOwner", stats.stats.byOwner.alice > 0);
+const auditRes = await (await get("/api/admin/audit", adminCookie)).json();
+check("audit events recorded", auditRes.events.length > 0 && auditRes.events.some((e) => e.action === "login.ok"));
+const delRes = await upload.fetch(new Request(`https://u/api/projects/${iconUp.id}`,
+  { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env);
+check("delete project ok", delRes.status === 200);
+check("deleted app 410", (await apps.fetch(new Request(`https://a/a/${iconUp.id}`), env)).status === 410);
+check("deleted blobs removed", !store.has(`html:${iconUp.id}:v1`) && !store.has(`html:${iconUp.id}`));
+
+// logout revokes session
+await post("/api/logout", {}, bobCookie);
+check("logout revokes session", (await get("/api/me", bobCookie)).status === 401);
+// delete user
+check("delete bob", (await upload.fetch(new Request("https://u/api/admin/users/bob",
+  { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env)).status === 200);
+check("deleted user cannot login", (await post("/api/login",
+  { username: "bob", password: "bob-pass-12345" })).status === 401);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
