@@ -1093,8 +1093,8 @@ async function renderUpload(target) {
   });
   const templates = [
     ["\u7A7A\u767D\u9801", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u6211\u7684 App</title><style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px}</style></head><body><h1>\u6211\u7684 App</h1><p>\u958B\u59CB\u7DE8\u8F2F\u2026</p></body></html>"],
-    ["\u8A08\u6578\u5668", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u8A08\u6578\u5668</title><style>body{font-family:-apple-system,sans-serif;text-align:center;padding:40px}button{font-size:20px;padding:14px 28px;border-radius:14px;border:0;background:#4C8DFF;color:#fff}#n{font-size:64px}</style></head><body><div id='n'>0</div><button onclick='n.textContent=++c'>+1</button><script>let c=0<\/script></body></html>"],
-    ["\u5F85\u8FA6\u6E05\u55AE", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u5F85\u8FA6\u6E05\u55AE</title><style>body{font-family:-apple-system,sans-serif;padding:24px}input{font-size:17px;padding:10px;width:70%}button{font-size:17px;padding:10px}li{margin:10px 0;font-size:18px}</style></head><body><h1>\u5F85\u8FA6\u6E05\u55AE</h1><input id='t' placeholder='\u65B0\u589E\u4E8B\u9805'><button onclick='add()'>\u52A0\u5165</button><ul id='l'></ul><script>function add(){if(!t.value)return;const li=document.createElement('li');li.textContent=t.value;li.onclick=()=>li.remove();l.append(li);t.value=''}<\/script></body></html>"],
+    ["\u8A08\u6578\u5668", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u8A08\u6578\u5668</title><style>body{font-family:-apple-system,sans-serif;text-align:center;padding:40px}button{font-size:20px;padding:14px 28px;border-radius:14px;border:0;background:#4C8DFF;color:#fff}#n{font-size:64px}</style></head><body><div id='n'>0</div><button onclick='n.textContent=++c'>+1</button><script>let c=0<\\/script></body></html>"],
+    ["\u5F85\u8FA6\u6E05\u55AE", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u5F85\u8FA6\u6E05\u55AE</title><style>body{font-family:-apple-system,sans-serif;padding:24px}input{font-size:17px;padding:10px;width:70%}button{font-size:17px;padding:10px}li{margin:10px 0;font-size:18px}</style></head><body><h1>\u5F85\u8FA6\u6E05\u55AE</h1><input id='t' placeholder='\u65B0\u589E\u4E8B\u9805'><button onclick='add()'>\u52A0\u5165</button><ul id='l'></ul><script>function add(){if(!t.value)return;const li=document.createElement('li');li.textContent=t.value;li.onclick=()=>li.remove();l.append(li);t.value=''}<\\/script></body></html>"],
   ];
   const tplRow = el("div", "row");
   tplRow.append(el("span", "muted", "\u7BC4\u672C\uFF1A"),
@@ -2026,7 +2026,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.1.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.1.1", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.1 — 2026-12-19
+
+- Fix template library breaking the upload page: template HTML containing
+  a closing script tag is now escaped; regression test asserts the served
+  page has exactly one closing script tag.
+- Tests: 159 passing.
+
 ## 2.1.0 — 2026-12-19
 
 - Agent API tokens: Bearer auth bound to an account, scopes

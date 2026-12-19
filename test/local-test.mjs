@@ -495,6 +495,7 @@ delete globalThis.caches;
 
 
 // --- 2.1.0: API token + publish + UX ---
+check("templates do not break page script", (pageText.match(/<\/script>/g) || []).length === 1);
 check("UX 2.1 UI present", pageText.includes("skeletonCards") && pageText.includes("範本")
   && pageText.includes("Agent API Token"));
 const tokRes = await post("/api/admin/tokens",
