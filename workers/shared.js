@@ -1,4 +1,4 @@
-export const VERSION = "2.3.1";
+export const VERSION = "2.4.0";
 // Shared helpers for upload + apps workers.
 export const MAX_BYTES = 10 * 1024 * 1024; // KV value cap is 25MiB; 10MB leaves headroom
 export const MAX_ICON_BYTES = 512 * 1024;
@@ -15,6 +15,16 @@ export async function listAllKeys(env, prefix = "") {
     cursor = page.cursor;
   }
   return names;
+}
+
+// HTML sniffing: full documents and bare fragments are both accepted
+// (injectMeta wraps fragments). Binary content (NUL bytes) is rejected
+// separately by callers with a clearer message.
+export function looksLikeHtml(html) {
+  if (typeof html !== "string" || !html.trim()) return false;
+  if (html.includes("\0")) return false;
+  return /<(!doctype|html|head|body)[\s>]/i.test(html)
+    || /<\/?[a-zA-Z][a-zA-Z0-9-]*(\s[^>]*)?\/?>/.test(html);
 }
 
 // Shared title/note normalization for publish + upload paths.

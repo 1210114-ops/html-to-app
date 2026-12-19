@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v2.3.1).
+// Local test harness: mock KV, exercise both workers end to end (v2.4.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -283,7 +283,7 @@ const stats = await (await get("/api/admin/stats", adminCookie)).json();
 check("stats counts projects+bytes", stats.stats.projects >= 3 && stats.stats.totalBytes > 0 && stats.stats.quotaBytes === 1073741824);
 check("stats byOwner", stats.stats.byOwner.alice > 0);
 const auditRes = await (await get("/api/admin/audit", adminCookie)).json();
-check("audit events recorded", auditRes.events.length > 0 && auditRes.events.some((e) => e.action === "login.ok"));
+check("audit events recorded", auditRes.events.length > 0 && [...store.values()].some((v) => typeof v === "string" && v.includes('"login.ok"')));
 const delRes = await upload.fetch(new Request(`https://u/api/projects/${iconUp.id}`,
   { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env);
 check("delete project ok", delRes.status === 200);
@@ -557,12 +557,12 @@ check("11MB upload rejected 413", (await uploadFile(aliceCookie3,
   new File([tooBig], "big.html", { type: "text/html" }))).status === 413);
 
 // --- 2.3.0: debug-fix regressions ---
-check("healthz version 2.3.1", (await (await upload.fetch(
-  new Request("https://u/healthz"), env)).json()).version === "2.3.1");
+check("healthz version 2.4.0", (await (await upload.fetch(
+  new Request("https://u/healthz"), env )).json()).version === "2.4.0");
 check("UI fix markers", pageText.includes("pullState.registered")
   && pageText.includes("clearTimeout(timer)") && pageText.includes("AbortController")
   && pageText.includes('html[data-theme="light"] #fab')
-  && pageText.includes("suppressClickUntil") && pageText.includes("v2.3.1"));
+  && pageText.includes("suppressClickUntil") && pageText.includes("v2.4.0"));
 
 // token default-deny + no admin inheritance
 const roTok = await (await post("/api/admin/tokens",
@@ -715,7 +715,137 @@ check("audit export json", expJson.status === 200 && Array.isArray(expData.event
 const expCsv = await get("/api/admin/audit/export?format=csv&days=7&action=login", adminCookie);
 check("audit export csv", expCsv.status === 200 && (await expCsv.text()).startsWith("at,actor,action"));
 check("audit export admin only", (await get("/api/admin/audit/export", aliceCookie3)).status === 403);
-check("audit export UI", pageText.includes("匯出詳細日誌"));
+check("audit export UI", pageText.includes("匯出日誌 JSON") && pageText.includes("匯出日誌 CSV") && pageText.includes("保留 90 天"));
+
+
+// --- 2.4.0: upload failure fixes ---
+const fragUp = await uploadFile(adminCookie,
+  new File(["<div><h1>片段</h1><p>hi</p></div>"], "frag.html", { type: "text/html" }));
+check("fragment upload accepted", fragUp.status === 200);
+const fragPub = await post("/api/publish", { html: "<section>片段發布</section>" }, adminCookie);
+check("fragment publish accepted", fragPub.status === 200);
+const nulUp = await uploadFile(adminCookie,
+  new File(["<html><body>a\u0000b</body></html>"], "nul.html", { type: "text/html" }));
+check("NUL binary upload rejected", nulUp.status === 400
+  && (await nulUp.json()).error.message.includes("二進位"));
+const big5Up = await uploadFile(adminCookie, new File(
+  [new Uint8Array([0x3c,0x68,0x74,0x6d,0x6c,0x3e,0xa4,0x40,0xa4,0x40,0x3c,0x2f,0x68,0x74,0x6d,0x6c,0x3e])],
+  "big5.html", { type: "text/html" }));
+check("non-UTF8 upload rejected clearly", big5Up.status === 400
+  && (await big5Up.json()).error.message.includes("UTF-8"));
+const plainUp = await uploadFile(adminCookie,
+  new File(["just plain text, no tags"], "plain.html", { type: "text/html" }));
+check("plain text upload rejected", plainUp.status === 400);
+const clPub = await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { ...H, "content-type": "application/json",
+    cookie: adminCookie, "content-length": String(12 * 1024 * 1024) },
+  body: JSON.stringify({ html: "<html></html>" }) }), env);
+check("publish content-length 413", clPub.status === 413);
+const clFd = new FormData(); clFd.append("file", htmlFile("CL"));
+const clUp = await upload.fetch(new Request("https://u/upload", {
+  method: "POST", body: clFd,
+  headers: { ...H, cookie: adminCookie, "content-length": String(13 * 1024 * 1024) } }), env);
+check("upload content-length 413", clUp.status === 413);
+
+// audit: attempt/success/fail with request_id
+const auditActions = () => [...store.entries()]
+  .filter(([k]) => k.startsWith("audit:"))
+  .map(([, v]) => { try { return JSON.parse(v); } catch { return null; } })
+  .filter(Boolean);
+check("upload.attempt audited", auditActions().some((e) => e.action === "upload.attempt"
+  && e.detail.request_id && e.detail.ext === "html" && typeof e.detail.size === "number"));
+check("upload.success audited with request_id", auditActions()
+  .some((e) => e.action === "upload.success" && e.detail.request_id));
+await post("/api/publish", {}, adminCookie);
+check("publish failure audited", auditActions()
+  .some((e) => e.action === "project.publish.fail" && e.detail.request_id && e.detail.status === 400));
+check("upload failure audited with request_id", auditActions()
+  .some((e) => e.action === "project.upload.fail" && e.detail.request_id));
+
+// auth rejection audited (no silent failures)
+const noAuthUp = await upload.fetch(new Request("https://u/upload", {
+  method: "POST", body: (() => { const f = new FormData(); f.append("file", htmlFile("X")); return f; })(),
+  headers: { ...H } }), env);
+check("unauth upload 401 + audited", noAuthUp.status === 401 && auditActions()
+  .some((e) => e.action === "upload.rejected" && e.detail.reason === "auth"
+    && e.detail.path === "/upload" && e.detail.hasSessionCookie === false));
+
+// maintenance gate rejection audited
+await upload.fetch(new Request("https://u/api/admin/maintenance", {
+  method: "PUT", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ enabled: true, contentMaintenance: false, message: "維護中",
+    startsAt: null, endsAt: null }) }), env);
+const maintUp = await uploadFile(aliceCookie3, htmlFile("MaintUp"));
+check("maintenance upload 503 + audited", maintUp.status === 503 && auditActions()
+  .some((e) => e.action === "upload.rejected" && e.detail.reason === "maintenance"
+    && e.detail.role === "user"));
+await upload.fetch(new Request("https://u/api/admin/maintenance", {
+  method: "PUT", headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ enabled: false, contentMaintenance: false, message: "",
+    startsAt: null, endsAt: null }) }), env);
+
+// audit KV failure must not break publish
+const origPut = KV.put;
+KV.put = async (k, v, o) => { if (k.startsWith("audit:")) throw new Error("kv down"); return origPut(k, v, o); };
+const auditDownPub = await post("/api/publish", { html: "<html><body>audit down</body></html>" }, adminCookie);
+KV.put = origPut;
+check("publish succeeds despite audit failure", auditDownPub.status === 200);
+
+// read-back verify retries under eventual consistency
+const origGet = KV.get;
+let blobMisses = 0;
+KV.get = async (k, t) => {
+  if (k.startsWith("html:") && k.includes(":v1:") && blobMisses < 2) { blobMisses++; return null; }
+  return origGet(k, t);
+};
+const retryPub = await post("/api/publish", { html: "<html><body>retry verify</body></html>" }, adminCookie);
+KV.get = origGet;
+check("read-back verify retries", retryPub.status === 200 && blobMisses === 2);
+
+// --- 2.4.0: audit export detail ---
+check("audit export token 403", (await upload.fetch(
+  new Request("https://u/api/admin/audit/export", { headers: admBearer }), env)).status === 403);
+const nowIso = new Date().toISOString();
+store.set("audit:" + nowIso + ":formula1", JSON.stringify({
+  at: nowIso, actor: "=evil", action: "+inject",
+  detail: { note: 'a,"b"\nc', code: "X" } }));
+store.set("audit:" + nowIso + ":corrupt1", "{not json");
+const old40 = new Date(Date.now() - 40 * 86400000).toISOString();
+store.set("audit:" + old40 + ":old40day", JSON.stringify({
+  at: old40, actor: "alice", action: "old.event", detail: {} }));
+const expCsv2 = await (await get("/api/admin/audit/export?format=csv&days=7", adminCookie)).text();
+check("csv header exact", expCsv2.startsWith("at,actor,action,detail"));
+check("csv formula injection guarded", expCsv2.includes("\"'=evil\"") && expCsv2.includes("\"'+inject\""));
+check("csv quoting escaped", expCsv2.includes('""b""'));
+check("csv days filter excludes 40d", !expCsv2.includes("old.event"));
+const expDefault = await (await get("/api/admin/audit/export?format=json", adminCookie)).json();
+check("json export default 90d includes 40d", expDefault.days === 90
+  && expDefault.events.some((e) => e.action === "old.event"));
+check("json export skipped corrupt", expDefault.skipped >= 1 && !!expDefault.exportedAt);
+check("export itself audited", auditActions()
+  .some((e) => e.action === "audit.export" && e.detail.format === "json" && e.detail.count >= 1));
+for (let i = 0; i < 1005; i++) {
+  const at = new Date(Date.now() - i * 1000).toISOString();
+  store.set("audit:" + at + ":bulk" + i, JSON.stringify({
+    at, actor: "bulk", action: "bulk.event", detail: { i } }));
+}
+const expBulk = await (await get("/api/admin/audit/export?format=json&days=90", adminCookie)).json();
+check("audit export not truncated at 1000", expBulk.count >= 1005
+  && expBulk.events.filter((e) => e.action === "bulk.event").length === 1005);
+
+// UI markers for upload fixes
+check("UI upload timeout 180s", pageText.includes("timeout: 180000")
+  && pageText.includes("請勿離開此頁") && pageText.includes("可能已上傳成功"));
+check("UI upload list failure not silent", pageText.includes("專案清單載入失敗")
+  && pageText.includes("不在你的專案清單中"));
+check("UI source indicator + precheck", pageText.includes("目前使用來源")
+  && pageText.includes("超過 10MB 上限，已清除選擇"));
+check("UI icon fallback confirm", pageText.includes("要不用圖標直接上傳嗎")
+  && pageText.includes("圖標編碼失敗"));
+check("UI error distinction + request_id", pageText.includes("登入已失效")
+  && pageText.includes("request_id: ") && pageText.includes("未自動重送"));
+check("UI login cookie-jar hint", pageText.includes("Safari 與主畫面 App 的登入狀態互不相通"));
+
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

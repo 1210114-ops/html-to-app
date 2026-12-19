@@ -1,5 +1,5 @@
 // workers/shared.js
-var VERSION = "2.3.1";
+var VERSION = "2.4.0";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
@@ -12,6 +12,11 @@ async function listAllKeys(env, prefix = "") {
     cursor = page.cursor;
   }
   return names;
+}
+function looksLikeHtml(html) {
+  if (typeof html !== "string" || !html.trim()) return false;
+  if (html.includes("\0")) return false;
+  return /<(!doctype|html|head|body)[\s>]/i.test(html) || /<\/?[a-zA-Z][a-zA-Z0-9-]*(\s[^>]*)?\/?>/.test(html);
 }
 var normalizeTitle = (t) => typeof t === "string" && t.trim() ? t.trim().slice(0, 120) : null;
 var normalizeNote = (n) => typeof n === "string" ? n.trim().slice(0, 500) : "";
@@ -144,13 +149,16 @@ var publicUser = (u) => ({
   backupQuotaBytes: u.backupQuotaBytes ?? null
 });
 async function audit(env, actor, action, detail = {}) {
-  const key = `audit:${(/* @__PURE__ */ new Date()).toISOString()}:${randomToken(6)}`;
-  await env.APPS_KV.put(key, JSON.stringify({
-    at: (/* @__PURE__ */ new Date()).toISOString(),
-    actor,
-    action,
-    detail
-  }), { expirationTtl: AUDIT_TTL });
+  try {
+    const key = `audit:${(/* @__PURE__ */ new Date()).toISOString()}:${randomToken(6)}`;
+    await env.APPS_KV.put(key, JSON.stringify({
+      at: (/* @__PURE__ */ new Date()).toISOString(),
+      actor,
+      action,
+      detail
+    }), { expirationTtl: AUDIT_TTL });
+  } catch {
+  }
 }
 function cookieValue(req, name) {
   const cookie = req.headers.get("cookie") || "";
@@ -454,6 +462,14 @@ async function checkQuota(env, principal2, { isNew, addBytes }) {
   if (bytes + addBytes > MAX_USER_BYTES)
     fail(`\u5C08\u6848\u7E3D\u91CF\u5C07\u8D85\u904E ${MAX_USER_BYTES / 1048576}MB \u4E0A\u9650\uFF08\u76EE\u524D ${(bytes / 1048576).toFixed(1)}MB\uFF09`);
 }
+async function verifyBlob(env, key, sha) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const back = await env.APPS_KV.get(key);
+    if (back && await sha256Hex(back) === sha) return true;
+    if (attempt < 2) await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
 async function publishVersion(env, principal2, {
   id,
   existingMeta,
@@ -463,7 +479,8 @@ async function publishVersion(env, principal2, {
   title,
   note,
   icons,
-  expectedRev
+  expectedRev,
+  requestId
 }) {
   const sha = await sha256Hex(html);
   const iconSha = icons ? await sha256BytesHex(icons.icon180Bytes) : null;
@@ -472,8 +489,7 @@ async function publishVersion(env, principal2, {
   await checkQuota(env, principal2, { isNew: !existingMeta, addBytes: fileSize + iconBytes });
   if (!existingMeta) {
     const keys2 = await writeVersionBlobs(env, id, 1, html, icons);
-    const back2 = await env.APPS_KV.get(keys2.blob);
-    if (!back2 || await sha256Hex(back2) !== sha) throw new Error("STORE_VERIFY");
+    if (!await verifyBlob(env, keys2.blob, sha)) throw new Error("STORE_VERIFY");
     const meta2 = {
       id,
       title: title || extractTitle(html, (fileName || "Web App").replace(/\.html?$/i, "")),
@@ -502,7 +518,7 @@ async function publishVersion(env, principal2, {
       }]
     };
     await saveMeta(env, meta2);
-    await audit(env, principal2.username, "project.create", { id, title: meta2.title });
+    await audit(env, principal2.username, "project.create", { id, title: meta2.title, request_id: requestId || null });
     return meta2;
   }
   let meta = await ensureMigrated(env, existingMeta);
@@ -514,8 +530,7 @@ async function publishVersion(env, principal2, {
   const prev = currentVersion(meta);
   const v = Math.max(...meta.versions.map((x) => x.v)) + 1;
   const keys = await writeVersionBlobs(env, id, v, html, icons);
-  const back = await env.APPS_KV.get(keys.blob);
-  if (!back || await sha256Hex(back) !== sha) throw new Error("STORE_VERIFY");
+  if (!await verifyBlob(env, keys.blob, sha)) throw new Error("STORE_VERIFY");
   const version = {
     v,
     size: fileSize,
@@ -543,7 +558,7 @@ async function publishVersion(env, principal2, {
   await saveMeta(env, meta);
   await deletePrunedBlobs(env, meta, removed);
   await clearLegacyMirrors(env, id);
-  await audit(env, principal2.username, "project.update", { id, version: v });
+  await audit(env, principal2.username, "project.update", { id, version: v, request_id: requestId || null });
   return meta;
 }
 async function rollbackVersion(env, principal2, meta, version, expectedRev) {
@@ -840,18 +855,28 @@ function btn(label, cls, onclick) {
 }
 async function api(path, opts = {}) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
+  const timeoutMs = opts.timeout === undefined ? 15000 : opts.timeout;
+  const timer = timeoutMs ? setTimeout(() => ctl.abort(), timeoutMs) : null;
   let r;
   try {
-    r = await fetch(path, { ...opts, signal: ctl.signal,
+    const { timeout, timeoutMessage, ...fetchOpts } = opts;
+    r = await fetch(path, { ...fetchOpts, signal: ctl.signal,
       headers: { "x-requested-with": "fetch", ...(opts.headers || {}) } });
   } catch (e) {
-    throw new Error(e && e.name === "AbortError" ? "\u9023\u7DDA\u903E\u6642\uFF0C\u8ACB\u6AA2\u67E5\u7DB2\u8DEF\u5F8C\u91CD\u8A66" : "\u7DB2\u8DEF\u932F\u8AA4\uFF0C\u8ACB\u91CD\u8A66");
-  } finally { clearTimeout(timer); }
+    const timedOut = e && e.name === "AbortError";
+    const err = new Error(timedOut
+      ? (opts.timeoutMessage || "\u9023\u7DDA\u903E\u6642\uFF0C\u8ACB\u6AA2\u67E5\u7DB2\u8DEF\u5F8C\u91CD\u8A66")
+      : "\u7DB2\u8DEF\u932F\u8AA4\uFF0C\u8ACB\u6AA2\u67E5\u7DB2\u8DEF\u5F8C\u91CD\u8A66");
+    err.timeout = timedOut;
+    err.network = !timedOut;
+    throw err;
+  } finally { if (timer) clearTimeout(timer); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error((data.error && data.error.message) || ("HTTP " + r.status));
     err.status = r.status;
+    err.code = data.error && data.error.code;
+    err.requestId = data.error && (data.error.request_id || data.error.requestId);
     // Session expired mid-use: go back to login instead of a dead UI.
     if (r.status === 401 && me) { me = null; renderLogin(); }
     if (r.status === 503 && data.maintenance && me && me.role !== "admin") {
@@ -972,7 +997,8 @@ async function renderLogin(status) {
       catch (e) { errBox.textContent = e.message; }
     };
     pw.onkeydown = (e) => { if (e.key === "Enter") doLogin(); };
-    card.append(user, pw, errBox, btn("\u767B\u5165", "primary", doLogin));
+    card.append(user, pw, errBox, btn("\u767B\u5165", "primary", doLogin),
+      el("p", "muted", "\u63D0\u793A\uFF1AiPhone \u4E0A Safari \u8207\u4E3B\u756B\u9762 App \u7684\u767B\u5165\u72C0\u614B\u4E92\u4E0D\u76F8\u901A\uFF0C\u8ACB\u5728\u540C\u4E00\u500B\u74B0\u5883\uFF08\u90FD\u5728 Safari \u6216\u90FD\u5728\u4E3B\u756B\u9762 App\uFF09\u767B\u5165\u4E26\u4F7F\u7528\uFF0C\u907F\u514D\u770B\u4F3C\u4E00\u76F4\u8981\u91CD\u65B0\u767B\u5165\u3002\u7BA1\u7406\u54E1\u767B\u5165\u6709\u6548\u671F 24 \u5C0F\u6642\u3001\u4E00\u822C\u4F7F\u7528\u8005 7 \u5929\u3002"));
   }
   app.replaceChildren(card);
 }
@@ -1210,27 +1236,83 @@ async function renderDetail(p) {
 // ---------- \u4E0A\u50B3 ----------
 async function renderUpload(target) {
   app.replaceChildren(skeletonCards());
-  projects = (await api("/api/projects").catch(() => ({ projects: [] }))).projects;
+  try {
+    projects = (await api("/api/projects")).projects;
+  } catch (e) {
+    // Never fall back to an empty list: a missing target would silently
+    // become "new project" and the user would create a duplicate.
+    const card = el("div", "card");
+    card.append(el("h2", "", "\u4E0A\u50B3 HTML"),
+      el("p", "err", "\u5C08\u6848\u6E05\u55AE\u8F09\u5165\u5931\u6557\uFF0C\u7121\u6CD5\u78BA\u8A8D\u66F4\u65B0\u76EE\u6A19\uFF0C\u8ACB\u91CD\u8A66\uFF1A" + e.message
+        + (e.requestId ? "\uFF08request_id: " + e.requestId + "\uFF09" : "")),
+      btn("\u91CD\u8A66", "primary", () => renderUpload(target)));
+    app.replaceChildren(card);
+    return;
+  }
+  if (target && !projects.some((p) => p.id === target.id)) {
+    const card = el("div", "card");
+    card.append(el("h2", "", "\u4E0A\u50B3 HTML"),
+      el("p", "err", "\u76EE\u6A19\u5C08\u6848\u300C" + target.title + "\u300D\u4E0D\u5728\u4F60\u7684\u5C08\u6848\u6E05\u55AE\u4E2D\uFF08\u53EF\u80FD\u5DF2\u88AB\u522A\u9664\u6216\u8F49\u79FB\uFF09\uFF0C\u5DF2\u505C\u6B62\u4E0A\u50B3\u4EE5\u514D\u8AA4\u5EFA\u65B0\u5C08\u6848\u3002"),
+      btn("\u91CD\u65B0\u6574\u7406\u6E05\u55AE", "primary", () => renderUpload()));
+    app.replaceChildren(card);
+    return;
+  }
   const card = el("div", "card");
   card.append(el("h2", "", target ? "\u66F4\u65B0\u300C" + target.title + "\u300D" : "\u4E0A\u50B3 HTML"));
   const select = el("select");
-  const optNew = el("option", "", "\uFF0B \u65B0\u5C08\u6848"); optNew.value = "";
-  select.append(optNew, ...projects.map((p) => {
-    const o = el("option", "", "\u66F4\u65B0\uFF1A" + p.title + "\uFF08v" + p.currentVersion + "\uFF09");
-    o.value = p.id; o.dataset.rev = p.rev; return o;
-  }));
-  if (target) select.value = target.id;
+  const fillSelect = (keepId) => {
+    const optNew = el("option", "", "\uFF0B \u65B0\u5C08\u6848"); optNew.value = "";
+    select.replaceChildren(optNew, ...projects.map((p) => {
+      const o = el("option", "", "\u66F4\u65B0\uFF1A" + p.title + "\uFF08v" + p.currentVersion + "\uFF09");
+      o.value = p.id; o.dataset.rev = p.rev; return o;
+    }));
+    select.value = keepId || "";
+  };
+  fillSelect(target ? target.id : "");
   const file = el("input"); file.type = "file"; file.accept = ".html,.htm,text/html";
+  const fileLabel = el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 10MB\uFF09");
   const paste = el("textarea"); paste.rows = 10;
-  paste.placeholder = "\u6216\u76F4\u63A5\u8CBC\u4E0A HTML \u7A0B\u5F0F\u78BC\uFF08\u8CBC\u4E0A\u5F8C\u512A\u5148\u4F7F\u7528\u8CBC\u4E0A\u5167\u5BB9\uFF09";
+  paste.placeholder = "\u6216\u76F4\u63A5\u8CBC\u4E0A HTML \u7A0B\u5F0F\u78BC";
   paste.style.fontFamily = "ui-monospace, monospace"; paste.style.fontSize = "13px";
+  const sourceHint = el("p", "muted", "\u76EE\u524D\u4F7F\u7528\u4F86\u6E90\uFF1A\u5C1A\u672A\u9078\u64C7");
   const title = el("input"); title.placeholder = "\u81EA\u8A02\u540D\u7A31\uFF08\u9078\u586B\uFF0C\u7559\u7A7A\u7528 <title>\uFF09";
   const note = el("input"); note.placeholder = "\u7248\u672C\u5099\u8A3B\uFF08\u9078\u586B\uFF09";
   const icon = el("input"); icon.type = "file"; icon.accept = "image/*";
   const bg = el("input"); bg.type = "color"; bg.value = "#111111"; bg.style.width = "80px";
   const prev = el("img"); prev.width = 72; prev.height = 72; prev.style.borderRadius = "16px"; prev.hidden = true;
   const out = el("div"); const errBox = el("div", "err");
-  let iconBlobs = null;
+  const MAX_UPLOAD = 10 * 1024 * 1024;
+  const pasteBytes = () => new TextEncoder().encode(paste.value).length;
+  const refreshSource = () => {
+    const pasted = paste.value.trim();
+    if (pasted) {
+      sourceHint.textContent = "\u76EE\u524D\u4F7F\u7528\u4F86\u6E90\uFF1A\u8CBC\u4E0A\u5167\u5BB9\uFF08" + fmtBytes(pasteBytes())
+        + "\uFF09\uFF1B\u5DF2\u9078\u6A94\u6848\u5C07\u88AB\u5FFD\u7565\uFF0C\u6E05\u7A7A\u8CBC\u4E0A\u5340\u53EF\u6539\u7528\u6A94\u6848";
+      file.style.opacity = "0.45"; fileLabel.style.opacity = "0.45";
+    } else if (file.files[0]) {
+      sourceHint.textContent = "\u76EE\u524D\u4F7F\u7528\u4F86\u6E90\uFF1A\u6A94\u6848 " + file.files[0].name
+        + "\uFF08" + fmtBytes(file.files[0].size) + "\uFF09";
+      file.style.opacity = ""; fileLabel.style.opacity = "";
+    } else {
+      sourceHint.textContent = "\u76EE\u524D\u4F7F\u7528\u4F86\u6E90\uFF1A\u5C1A\u672A\u9078\u64C7";
+      file.style.opacity = ""; fileLabel.style.opacity = "";
+    }
+  };
+  file.onchange = () => {
+    const f = file.files[0];
+    if (f && !/.html?$/i.test(f.name)) {
+      errBox.textContent = "\u53EA\u63A5\u53D7 .html / .htm \u6A94\u6848\uFF0C\u5DF2\u6E05\u9664\u9078\u64C7";
+      file.value = "";
+    } else if (f && f.size > MAX_UPLOAD) {
+      errBox.textContent = "\u6A94\u6848 " + fmtBytes(f.size) + " \u8D85\u904E 10MB \u4E0A\u9650\uFF0C\u5DF2\u6E05\u9664\u9078\u64C7";
+      file.value = "";
+    } else if (f && f.size === 0) {
+      errBox.textContent = "\u7A7A\u6A94\u6848\uFF0C\u5DF2\u6E05\u9664\u9078\u64C7";
+      file.value = "";
+    } else errBox.textContent = "";
+    refreshSource();
+  };
+  let iconBlobs = null, iconFailed = false;
   async function normalizeIcon(f, bgColor) {
     const bmp = await createImageBitmap(f).catch(() => null);
     let img = bmp;
@@ -1241,19 +1323,39 @@ async function renderUpload(target) {
       i.src = u;
     });
     const side = Math.min(img.width, img.height), sx = (img.width - side) / 2, sy = (img.height - side) / 2;
-    const make = async (size) => {
+    const encode = (c) => new Promise((r) => c.toBlob(r, "image/png"));
+    const draw = (size, source, sSide) => {
       const c = document.createElement("canvas"); c.width = c.height = size;
       const x = c.getContext("2d"); x.fillStyle = bgColor; x.fillRect(0, 0, size, size);
-      x.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-      let blob = await new Promise((r) => c.toBlob(r, "image/png"));
-      if (!blob) throw new Error("icon encode failed");
-      if (blob.size > 500 * 1024) { // posterize to fit server 512KB cap
+      if (sSide) x.drawImage(source, 0, 0, sSide, sSide, 0, 0, size, size);
+      else x.drawImage(source, sx, sy, side, side, 0, 0, size, size);
+      return c;
+    };
+    const make = async (size) => {
+      let canvas = draw(size, img, 0);
+      let blob = await encode(canvas);
+      if (!blob) throw new Error("\u5716\u6A19\u7DE8\u78BC\u5931\u6557\uFF0C\u8ACB\u6539\u9078 JPG/PNG \u5716\u7247");
+      // Photos at 512px often exceed the server 512KB cap: posterize in
+      // steps, then downscale-then-upscale to shed detail, retrying each.
+      for (const step of [32, 64, 128]) {
+        if (blob.size <= 500 * 1024) break;
+        const x = canvas.getContext("2d");
         const d = x.getImageData(0, 0, size, size);
         for (let i = 0; i < d.data.length; i += 4)
-          for (let j = 0; j < 3; j++) d.data[i + j] = Math.round(d.data[i + j] / 32) * 32;
+          for (let j = 0; j < 3; j++) d.data[i + j] = Math.round(d.data[i + j] / step) * step;
         x.putImageData(d, 0, 0);
-        blob = await new Promise((r) => c.toBlob(r, "image/png"));
+        blob = await encode(canvas);
+        if (!blob) throw new Error("\u5716\u6A19\u7DE8\u78BC\u5931\u6557\uFF0C\u8ACB\u6539\u9078 JPG/PNG \u5716\u7247");
       }
+      for (const small of [256, 160, 96]) {
+        if (blob.size <= 500 * 1024 || size <= small) break;
+        const shrunk = draw(small, img, 0);
+        canvas = draw(size, shrunk, small);
+        blob = await encode(canvas);
+        if (!blob) throw new Error("\u5716\u6A19\u7DE8\u78BC\u5931\u6557\uFF0C\u8ACB\u6539\u9078 JPG/PNG \u5716\u7247");
+      }
+      if (blob.size > 512 * 1024)
+        throw new Error("\u5716\u6A19\u58D3\u7E2E\u5F8C\u4ECD\u8D85\u904E 512KB \u4E0A\u9650");
       return blob;
     };
     return { icon180: await make(180), icon512: await make(512) };
@@ -1261,20 +1363,40 @@ async function renderUpload(target) {
   let prevUrl = null;
   const refreshIcon = async () => {
     const f = icon.files[0];
-    if (!f) { iconBlobs = null; prev.hidden = true; return; }
+    if (!f) { iconBlobs = null; iconFailed = false; prev.hidden = true; return; }
     try {
       iconBlobs = await normalizeIcon(f, bg.value);
+      iconFailed = false;
       if (prevUrl) URL.revokeObjectURL(prevUrl);
       prevUrl = URL.createObjectURL(iconBlobs.icon180);
       prev.src = prevUrl; prev.hidden = false;
-    } catch { iconBlobs = null; prev.hidden = true; errBox.textContent = "\u5716\u6A19\u8B80\u53D6\u5931\u6557\uFF0C\u8ACB\u6539\u9078 JPG/PNG"; }
+      errBox.textContent = "";
+    } catch (e) {
+      iconBlobs = null; iconFailed = true; prev.hidden = true;
+      errBox.textContent = (e && e.message ? e.message : "\u5716\u6A19\u8B80\u53D6\u5931\u6557\uFF0C\u8ACB\u6539\u9078 JPG/PNG")
+        + "\u3002\u4E0A\u50B3\u6642\u6703\u518D\u63D0\u9192\u4F60\u9078\u64C7\u662F\u5426\u4E0D\u7528\u5716\u6A19\u4E0A\u50B3\u3002";
+    }
   };
   icon.onchange = refreshIcon; bg.onchange = refreshIcon;
-  const go = btn(target ? "\u4E0A\u50B3\u65B0\u7248" : "\u4E0A\u50B3\u4E26\u7522\u751F\u9023\u7D50", "primary", async () => {
+  const goLabel = target ? "\u4E0A\u50B3\u65B0\u7248" : "\u4E0A\u50B3\u4E26\u7522\u751F\u9023\u7D50";
+  const go = btn(goLabel, "primary", async () => {
     errBox.textContent = ""; out.replaceChildren();
     const pasted = paste.value.trim();
     if (!pasted && !file.files[0]) { errBox.textContent = "\u8ACB\u9078\u64C7 HTML \u6A94\u6848\u6216\u8CBC\u4E0A\u7A0B\u5F0F\u78BC"; return; }
-    go.disabled = true; go.textContent = "\u4E0A\u50B3\u4E2D\u2026";
+    if (pasted && pasteBytes() > MAX_UPLOAD) {
+      errBox.textContent = "\u8CBC\u4E0A\u5167\u5BB9 " + fmtBytes(pasteBytes()) + " \u8D85\u904E 10MB \u4E0A\u9650\uFF0C\u8ACB\u522A\u6E1B\u5F8C\u518D\u4E0A\u50B3";
+      return;
+    }
+    if (!pasted && file.files[0].size > MAX_UPLOAD) {
+      errBox.textContent = "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650"; return;
+    }
+    let useIcon = iconBlobs;
+    if (icon.files[0] && !iconBlobs) {
+      if (!confirm("\u5716\u6A19\u7121\u6CD5\u4F7F\u7528\uFF08\u8B80\u53D6\u5931\u6557\u6216\u58D3\u7E2E\u5F8C\u4ECD\u8D85\u904E 512KB\uFF09\u3002\u8981\u4E0D\u7528\u5716\u6A19\u76F4\u63A5\u4E0A\u50B3\u55CE\uFF1F\u6309\u53D6\u6D88\u53EF\u91CD\u65B0\u9078\u64C7\u5716\u6A19\u3002"))
+        return;
+      useIcon = null;
+    }
+    go.disabled = true; go.textContent = "\u4E0A\u50B3\u4E2D\uFF0C\u8ACB\u52FF\u96E2\u958B\u6B64\u9801\u2026";
     try {
       const fd = new FormData();
       fd.append("file", pasted
@@ -1286,21 +1408,35 @@ async function renderUpload(target) {
       }
       if (title.value.trim()) fd.append("title", title.value.trim());
       if (note.value.trim()) fd.append("note", note.value.trim());
-      if (iconBlobs) { fd.append("icon180", iconBlobs.icon180, "icon.png"); fd.append("icon512", iconBlobs.icon512, "icon-512.png"); }
-      let d;
-      try { d = await api("/upload", { method: "POST", body: fd }); }
-      catch (e1) {
-        if (!/fetch|network|load/i.test(e1.message)) throw e1;
-        showToast("\u7DB2\u8DEF\u4E0D\u7A69\uFF0C\u81EA\u52D5\u91CD\u8A66\u4E00\u6B21\u2026");
-        d = await api("/upload", { method: "POST", body: fd });
-      }
+      if (useIcon) { fd.append("icon180", useIcon.icon180, "icon.png"); fd.append("icon512", useIcon.icon512, "icon-512.png"); }
+      const d = await api("/upload", { method: "POST", body: fd, timeout: 180000,
+        timeoutMessage: "\u4E0A\u50B3\u9023\u7DDA\u903E\u6642\uFF1A\u6A94\u6848\u53EF\u80FD\u5DF2\u4E0A\u50B3\u6210\u529F\uFF0C\u8ACB\u5148\u5230\u5C08\u6848\u6E05\u55AE\u78BA\u8A8D\uFF0C\u4E0D\u8981\u76F4\u63A5\u91CD\u8907\u4E0A\u50B3" });
       const link = el("a", "", d.url); link.href = d.url; link.target = "_blank";
       out.append(el("p", "ok", "\u5B8C\u6210\uFF08v" + d.version + "\uFF09\uFF1A"), link,
-        el("p", "muted", "\u7528 Safari \u958B\u555F\u5F8C\uFF0C\u5206\u4EAB \u2192 \u52A0\u5165\u4E3B\u756B\u9762\u3002" +
-          (d.warnings && d.warnings.length ? " \u8B66\u544A\uFF1A\u5F15\u7528\u672C\u6A5F\u76F8\u5C0D\u8DEF\u5F91\uFF08" + d.warnings.join(", ") + "\uFF09\uFF0C\u55AE\u6A94\u7121\u6CD5\u5305\u542B\u3002" : "")));
+        el("p", "muted", "\u7528 Safari \u958B\u555F\u5F8C\uFF0C\u5206\u4EAB \u2192 \u52A0\u5165\u4E3B\u756B\u9762\u3002"
+          + (d.warnings && d.warnings.length ? " \u8B66\u544A\uFF1A\u5F15\u7528\u672C\u6A5F\u76F8\u5C0D\u8DEF\u5F91\uFF08" + d.warnings.join(", ") + "\uFF09\uFF0C\u55AE\u6A94\u7121\u6CD5\u5305\u542B\u3002" : "")));
       projects = [];
-    } catch (e) { errBox.textContent = "\u4E0A\u50B3\u5931\u6557\uFF1A" + e.message; showToast("\u274C \u4E0A\u50B3\u5931\u6557\uFF1A" + e.message); }
-    go.disabled = false; go.textContent = target ? "\u4E0A\u50B3\u65B0\u7248" : "\u4E0A\u50B3\u4E26\u7522\u751F\u9023\u7D50";
+    } catch (e) {
+      let msg = e.message;
+      if (e.status === 401)
+        msg = "\u767B\u5165\u5DF2\u5931\u6548\uFF08session \u904E\u671F\uFF09\uFF1A\u8ACB\u91CD\u65B0\u767B\u5165\u5F8C\u518D\u4E0A\u50B3\u3002\u5DF2\u9078\u6A94\u6848\u8207\u8CBC\u4E0A\u5167\u5BB9\u9084\u5728\u9019\u4E00\u9801\uFF0C\u767B\u5165\u5F8C\u56DE\u5230\u4E0A\u50B3\u9801\u91CD\u65B0\u9078\u64C7\u5373\u53EF\u3002";
+      else if (e.status === 503 && e.code === "MAINTENANCE")
+        msg = "\u7CFB\u7D71\u7DAD\u8B77\u4E2D\uFF0C\u66AB\u6642\u7121\u6CD5\u4E0A\u50B3\uFF1A" + e.message;
+      else if (e.status === 409) {
+        // Refresh rev so the next press can succeed; never auto-resend,
+        // that could overwrite someone else's update unnoticed.
+        const keepId = select.value;
+        try {
+          projects = (await api("/api/projects")).projects;
+          fillSelect(keepId);
+          msg = "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u5DF2\u91CD\u65B0\u6574\u7406\u7248\u672C\u8CC7\u8A0A\u3002\u8ACB\u78BA\u8A8D\u5F8C\u518D\u6309\u4E00\u6B21\u4E0A\u50B3\uFF08\u672A\u81EA\u52D5\u91CD\u9001\uFF09\u3002";
+        } catch { msg = "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u9801\u9762\u5F8C\u518D\u8A66\u3002"; }
+      }
+      if (e.requestId) msg += "\uFF08request_id: " + e.requestId + "\uFF09";
+      errBox.textContent = "\u4E0A\u50B3\u5931\u6557\uFF1A" + msg;
+      showToast("\u274C \u4E0A\u50B3\u5931\u6557");
+    }
+    go.disabled = false; go.textContent = goLabel;
   });
   const templates = [
     ["\u7A7A\u767D\u9801", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u6211\u7684 App</title><style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px}</style></head><body><h1>\u6211\u7684 App</h1><p>\u958B\u59CB\u7DE8\u8F2F\u2026</p></body></html>"],
@@ -1312,7 +1448,7 @@ async function renderUpload(target) {
     ...templates.map(([name, code]) => btn(name, "small", () => {
       paste.value = code;
       if (!title.value) title.value = name;
-      refreshPreview();
+      refreshPreview(); refreshSource();
     })));
   const preview = el("iframe", "preview");
   preview.setAttribute("sandbox", "allow-scripts");
@@ -1326,7 +1462,12 @@ async function renderUpload(target) {
       if (code) preview.srcdoc = paste.value;
     }, 300);
   };
-  paste.oninput = refreshPreview;
+  paste.oninput = () => {
+    refreshPreview(); refreshSource();
+    if (paste.value.trim() && pasteBytes() > MAX_UPLOAD)
+      errBox.textContent = "\u8CBC\u4E0A\u5167\u5BB9 " + fmtBytes(pasteBytes()) + " \u8D85\u904E 10MB \u4E0A\u9650\uFF0C\u4E0A\u50B3\u524D\u8ACB\u522A\u6E1B";
+    else if (errBox.textContent.startsWith("\u8CBC\u4E0A\u5167\u5BB9")) errBox.textContent = "";
+  };
   card.ondragover = (e) => { e.preventDefault(); card.classList.add("dragging"); };
   card.ondragleave = () => card.classList.remove("dragging");
   card.ondrop = async (e) => {
@@ -1334,12 +1475,12 @@ async function renderUpload(target) {
     const f = e.dataTransfer.files[0];
     if (!f) return;
     if (!/.html?$/i.test(f.name)) { errBox.textContent = "\u62D6\u653E\u53EA\u63A5\u53D7 .html / .htm \u6A94\u6848"; return; }
-    if (f.size > 10 * 1024 * 1024) { errBox.textContent = "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650"; return; }
-    paste.value = await f.text(); refreshPreview();
+    if (f.size > MAX_UPLOAD) { errBox.textContent = "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650"; return; }
+    paste.value = await f.text(); refreshPreview(); refreshSource();
   };
   card.append(el("label", "", "\u76EE\u6A19"), select, tplRow,
-    el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 10MB\uFF09"), file,
-    el("label", "", "\u8CBC\u4E0A\u7A0B\u5F0F\u78BC\uFF08\u6216\u62D6\u653E HTML \u6A94\u5230\u6B64\u9801\uFF09"), paste, preview,
+    fileLabel, file,
+    el("label", "", "\u8CBC\u4E0A\u7A0B\u5F0F\u78BC\uFF08\u6216\u62D6\u653E HTML \u6A94\u5230\u6B64\u9801\uFF09"), paste, preview, sourceHint,
     el("label", "", "\u540D\u7A31"), title,
     el("label", "", "\u7248\u672C\u5099\u8A3B"), note,
     el("label", "", "\u81EA\u8A02\u5716\u6A19\uFF08\u9078\u586B\uFF0C\u66F4\u65B0\u6642\u7559\u7A7A\u6CBF\u7528\u820A\u5716\u6A19\uFF09"), icon,
@@ -1381,20 +1522,21 @@ async function renderOverview() {
   });
   const expRow = el("div", "row");
   const expDays = el("select");
-  for (const [v, t] of [["1", "\u6700\u8FD1 1 \u5929"], ["7", "\u6700\u8FD1 7 \u5929"], ["30", "\u6700\u8FD1 30 \u5929"], ["90", "\u6700\u8FD1 90 \u5929"]]) {
-    const o = el("option", "", t); o.value = v; if (v === "7") o.selected = true; expDays.append(o);
+  for (const [v, t] of [["7", "\u6700\u8FD1 7 \u5929"], ["30", "\u6700\u8FD1 30 \u5929"], ["90", "\u6700\u8FD1 90 \u5929"]]) {
+    const o = el("option", "", t); o.value = v; if (v === "90") o.selected = true; expDays.append(o);
   }
-  const expFmt = el("select");
-  for (const v of ["json", "csv"]) { const o = el("option", "", v.toUpperCase()); o.value = v; expFmt.append(o); }
   const expAction = el("input"); expAction.placeholder = "\u52D5\u4F5C\u7BE9\u9078\uFF08\u9078\u586B\uFF0C\u5982 upload.fail\uFF09";
-  expRow.append(expDays, expFmt, expAction,
-    btn("\u532F\u51FA\u8A73\u7D30\u65E5\u8A8C", "small", () => {
-      const qs = new URLSearchParams({ format: expFmt.value, days: expDays.value });
-      if (expAction.value.trim()) qs.set("action", expAction.value.trim());
-      location.href = "/api/admin/audit/export?" + qs.toString();
-      showToast("\u2B07\uFE0F \u65E5\u8A8C\u532F\u51FA\u4E2D");
-    }));
-  auditCard.append(el("h2", "", "\u6D3B\u52D5\u65E5\u8A8C"), expRow, auditToggle, auditBody);
+  const doExport = (format) => {
+    const qs = new URLSearchParams({ format, days: expDays.value });
+    if (expAction.value.trim()) qs.set("action", expAction.value.trim());
+    location.href = "/api/admin/audit/export?" + qs.toString();
+    showToast("\u2B07\uFE0F \u65E5\u8A8C\u532F\u51FA\u4E2D");
+  };
+  expRow.append(expDays, expAction,
+    btn("\u532F\u51FA\u65E5\u8A8C JSON", "small", () => doExport("json")),
+    btn("\u532F\u51FA\u65E5\u8A8C CSV", "small", () => doExport("csv")));
+  const auditNote = el("p", "muted", "\u6D3B\u52D5\u65E5\u8A8C\u4FDD\u7559 90 \u5929\uFF0C\u532F\u51FA\u542B\u5B8C\u6574\u4E8B\u4EF6\uFF08\u6642\u9593\uFF0F\u64CD\u4F5C\u8005\uFF0F\u52D5\u4F5C\uFF0F\u8A73\u7D30\u5167\u5BB9\uFF09\u3002");
+  auditCard.append(el("h2", "", "\u6D3B\u52D5\u65E5\u8A8C"), auditNote, expRow, auditToggle, auditBody);
   app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
 }
 
@@ -2243,13 +2385,37 @@ function tokenScopeOk(principal2, scope) {
 }
 async function handlePublish(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
-  if (auth.response) return auth.response;
+  if (auth.response) {
+    await audit(env, "(unauthenticated)", "upload.rejected", {
+      reason: "auth",
+      path: "/api/publish",
+      status: auth.response.status,
+      hasSessionCookie: /(?:^|;\s*)__Host-session=/.test(req.headers.get("cookie") || ""),
+      request_id: rid
+    });
+    return auth.response;
+  }
   const p = auth.principal;
+  const actor = p.token ? `token:${p.token.name}` : p.username;
+  let size = null;
+  const fail = async (code, msg, status) => {
+    await audit(env, actor, "project.publish.fail", {
+      code,
+      status,
+      request_id: rid,
+      size,
+      ext: "html"
+    });
+    return err(code, msg, status, rid);
+  };
   if (!tokenScopeOk(p, "projects:write"))
-    return err("FORBIDDEN", "token \u7F3A\u5C11 projects:write scope", 403, rid);
+    return fail("FORBIDDEN", "token \u7F3A\u5C11 projects:write scope", 403);
+  const clen = Number(req.headers.get("content-length"));
+  if (Number.isFinite(clen) && clen > 11 * 1024 * 1024)
+    return fail("VALIDATE", "\u8ACB\u6C42\u904E\u5927\uFF08\u4E0A\u9650\u7D04 11MB\uFF09", 413);
   const idemKey = req.headers.get("idempotency-key");
   if (idemKey && idemKey.length > 128)
-    return err("VALIDATE", "Idempotency-Key \u904E\u9577\uFF08\u4E0A\u9650 128\uFF09", 400, rid);
+    return fail("VALIDATE", "Idempotency-Key \u904E\u9577\uFF08\u4E0A\u9650 128\uFF09", 400);
   const body = await readJson(req);
   const payloadHash = idemKey && p.token ? await sha256Hex(JSON.stringify(body)) : null;
   if (idemKey && p.token) {
@@ -2257,22 +2423,24 @@ async function handlePublish(req, env, rid) {
     if (prev) {
       const rec = JSON.parse(prev);
       if (rec.payloadHash && rec.payloadHash !== payloadHash)
-        return err("CONFLICT", "Idempotency-Key \u5DF2\u7528\u65BC\u4E0D\u540C\u5167\u5BB9", 409, rid);
+        return fail("CONFLICT", "Idempotency-Key \u5DF2\u7528\u65BC\u4E0D\u540C\u5167\u5BB9", 409);
       return json(rec.response || rec);
     }
   }
   const html = typeof body.html === "string" ? body.html : "";
-  if (!html) return err("VALIDATE", "\u7F3A\u5C11 html", 400, rid);
-  const size = new TextEncoder().encode(html).length;
-  if (size > MAX_BYTES) return err("VALIDATE", "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650", 413, rid);
-  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
-    return err("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML \u6587\u4EF6", 400, rid);
+  if (!html) return fail("VALIDATE", "\u7F3A\u5C11 html", 400);
+  size = new TextEncoder().encode(html).length;
+  if (size > MAX_BYTES) return fail("VALIDATE", "\u6A94\u6848\u8D85\u904E 10MB \u4E0A\u9650", 413);
+  if (html.includes("\0"))
+    return fail("VALIDATE", "\u5167\u5BB9\u542B\u4E8C\u9032\u4F4D\u8CC7\u6599\uFF0C\u4E0D\u662F HTML \u6587\u5B57\u6A94", 400);
+  if (!looksLikeHtml(html))
+    return fail("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML\uFF08\u9700\u8981 HTML \u6A19\u7C64\u7D50\u69CB\uFF09", 400);
   try {
     let meta;
     if (body.projectId) {
       const existing = await getMeta(env, String(body.projectId));
-      if (!existing || existing.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
-      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "\u7121\u6B0A\u66F4\u65B0\u6B64\u5C08\u6848", 403, rid);
+      if (!existing || existing.deleted) return fail("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404);
+      if (!canAccessProject(p, existing)) return fail("FORBIDDEN", "\u7121\u6B0A\u66F4\u65B0\u6B64\u5C08\u6848", 403);
       meta = await publishVersion(env, p, {
         id: existing.id,
         existingMeta: existing,
@@ -2282,7 +2450,8 @@ async function handlePublish(req, env, rid) {
         title: normalizeTitle(body.title),
         note: normalizeNote(body.note),
         icons: null,
-        expectedRev: body.expectedRev ?? null
+        expectedRev: body.expectedRev ?? null,
+        requestId: rid
       });
     } else {
       meta = await publishVersion(env, p, {
@@ -2293,7 +2462,8 @@ async function handlePublish(req, env, rid) {
         fileName: "publish.html",
         title: normalizeTitle(body.title),
         note: normalizeNote(body.note),
-        icons: null
+        icons: null,
+        requestId: rid
       });
     }
     const out = {
@@ -2312,34 +2482,83 @@ async function handlePublish(req, env, rid) {
       );
     await audit(
       env,
-      p.token ? `token:${p.token.name}` : p.username,
+      actor,
       "project.publish",
-      { id: meta.id, version: meta.currentVersion }
+      { id: meta.id, version: meta.currentVersion, request_id: rid, size }
     );
     return json(out);
   } catch (e) {
-    if (e.code === "CONFLICT") return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u5E36\u6700\u65B0 expectedRev \u91CD\u8A66", 409, rid);
-    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
+    if (e.code === "CONFLICT") return fail("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u66F4\u65B0\uFF0C\u8ACB\u5E36\u6700\u65B0 expectedRev \u91CD\u8A66", 409);
+    if (e.code === "QUOTA") return fail("QUOTA", e.message, 413);
+    if (e.message === "STORE_VERIFY")
+      return fail("STORE", "\u5BEB\u5165\u5F8C\u8B80\u56DE\u9A57\u8B49\u5931\u6557\uFF0C\u8ACB\u91CD\u8A66", 503);
+    await audit(
+      env,
+      actor,
+      "project.publish.fail",
+      { code: "STORE", status: 500, request_id: rid, size, ext: "html" }
+    );
     throw e;
   }
 }
 async function handleUpload(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
-  if (auth.response) return auth.response;
+  if (auth.response) {
+    await audit(env, "(unauthenticated)", "upload.rejected", {
+      reason: "auth",
+      path: "/upload",
+      status: auth.response.status,
+      hasSessionCookie: /(?:^|;\s*)__Host-session=/.test(req.headers.get("cookie") || ""),
+      request_id: rid
+    });
+    return auth.response;
+  }
   const p = auth.principal;
+  let fileSize = null, fileExt = null;
   const fail = async (code, msg, status) => {
-    await audit(env, p.username, "project.upload.fail", { code, message: msg, status, ipHash: (await sha256Hex(req.headers.get("cf-connecting-ip") || "")).slice(0, 12) });
+    await audit(env, p.username, "project.upload.fail", {
+      code,
+      message: msg,
+      status,
+      request_id: rid,
+      size: fileSize,
+      ext: fileExt,
+      ipHash: (await sha256Hex(req.headers.get("cf-connecting-ip") || "")).slice(0, 12)
+    });
     return err(code, msg, status, rid);
   };
+  const clen = Number(req.headers.get("content-length"));
+  if (Number.isFinite(clen) && clen > 12 * 1024 * 1024)
+    return fail("VALIDATE", "\u8ACB\u6C42\u904E\u5927\uFF08\u4E0A\u9650\u7D04 12MB\uFF09", 413);
   const form = await req.formData().catch(() => null);
   const file = form && form.get("file");
   if (!file || typeof file === "string") return fail("VALIDATE", "\u7F3A\u5C11\u6A94\u6848", 400);
+  fileSize = file.size;
+  fileExt = ((file.name || "").match(/\.([A-Za-z0-9]+)$/) || [])[1]?.toLowerCase() || null;
+  const hasIcon = ["icon180", "icon512"].some((k) => {
+    const v = form.get(k);
+    return v && typeof v !== "string";
+  });
+  await audit(env, p.username, "upload.attempt", {
+    request_id: rid,
+    size: fileSize,
+    ext: fileExt,
+    hasIcon,
+    projectId: form.get("projectId") ? String(form.get("projectId")) : null
+  });
   if (!/\.html?$/i.test(file.name || "")) return fail("VALIDATE", "\u53EA\u63A5\u53D7 .html / .htm \u6A94\u6848", 400);
   if (file.size === 0) return fail("VALIDATE", "\u7A7A\u6A94\u6848", 400);
   if (file.size > MAX_BYTES) return fail("VALIDATE", `\u6A94\u6848\u8D85\u904E ${MAX_BYTES / 1048576}MB \u4E0A\u9650`, 413);
-  const html = await file.text();
-  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
-    return fail("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML \u6587\u4EF6", 400);
+  let html;
+  try {
+    html = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+  } catch {
+    return fail("VALIDATE", "\u6A94\u6848\u4E0D\u662F UTF-8 \u7DE8\u78BC\uFF0C\u8ACB\u8F49\u5B58 UTF-8 \u5F8C\u518D\u4E0A\u50B3", 400);
+  }
+  if (html.includes("\0"))
+    return fail("VALIDATE", "\u5167\u5BB9\u542B\u4E8C\u9032\u4F4D\u8CC7\u6599\uFF0C\u4E0D\u662F HTML \u6587\u5B57\u6A94", 400);
+  if (!looksLikeHtml(html))
+    return fail("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML\uFF08\u9700\u8981 HTML \u6A19\u7C64\u7D50\u69CB\uFF09", 400);
   let icons = null;
   const icon180 = form.get("icon180"), icon512 = form.get("icon512");
   if (icon180 && typeof icon180 !== "string" || icon512 && typeof icon512 !== "string") {
@@ -2370,8 +2589,15 @@ async function handleUpload(req, env, rid) {
         title,
         note,
         icons,
-        expectedRev: form.get("expectedRev") || null
+        expectedRev: form.get("expectedRev") || null,
+        requestId: rid
       });
+      await audit(
+        env,
+        p.username,
+        "upload.success",
+        { request_id: rid, id: meta2.id, version: meta2.currentVersion, size: fileSize }
+      );
       return json({
         ok: true,
         id: meta2.id,
@@ -2391,8 +2617,15 @@ async function handleUpload(req, env, rid) {
       fileName: file.name,
       title,
       note,
-      icons
+      icons,
+      requestId: rid
     });
+    await audit(
+      env,
+      p.username,
+      "upload.success",
+      { request_id: rid, id, version: 1, size: fileSize }
+    );
     return json({
       ok: true,
       id,
@@ -2406,10 +2639,16 @@ async function handleUpload(req, env, rid) {
     });
   } catch (e) {
     if (e.code === "CONFLICT")
-      return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66", 409, rid);
-    if (e.code === "QUOTA") return err("QUOTA", e.message, 413);
+      return fail("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66", 409);
+    if (e.code === "QUOTA") return fail("QUOTA", e.message, 413);
     if (e.message === "STORE_VERIFY")
-      return err("STORE", "\u5BEB\u5165\u5F8C\u8B80\u56DE\u9A57\u8B49\u5931\u6557\uFF0C\u8ACB\u91CD\u8A66", 503, rid);
+      return fail("STORE", "\u5BEB\u5165\u5F8C\u8B80\u56DE\u9A57\u8B49\u5931\u6557\uFF0C\u8ACB\u91CD\u8A66", 503);
+    await audit(
+      env,
+      p.username,
+      "project.upload.fail",
+      { code: "STORE", status: 500, request_id: rid, size: fileSize, ext: fileExt }
+    );
     throw e;
   }
 }
@@ -2449,6 +2688,19 @@ var upload_default = {
       if (maintenanceActive(maintCfg) && !["/", "/admin", "/api/login", "/api/logout", "/api/setup"].includes(path)) {
         const auth = await requireAuth(req, env, rid);
         if (!auth.principal || auth.principal.role !== "admin" || auth.principal.token) {
+          await audit(
+            env,
+            auth.principal ? auth.principal.username : "(unauthenticated)",
+            "upload.rejected",
+            {
+              reason: "maintenance",
+              path,
+              status: 503,
+              hasSessionCookie: /(?:^|;\s*)__Host-session=/.test(req.headers.get("cookie") || ""),
+              role: auth.principal ? auth.principal.role : null,
+              request_id: rid
+            }
+          );
           return json(
             {
               ok: false,
@@ -3056,54 +3308,72 @@ var upload_default = {
         if (path === "/api/admin/audit/export" && req.method === "GET") {
           const q = new URL(req.url).searchParams;
           const format = q.get("format") === "csv" ? "csv" : "json";
-          const days = Math.min(90, Math.max(1, Number(q.get("days")) || 7));
+          const daysRaw = Number(q.get("days"));
+          const days = Number.isFinite(daysRaw) && daysRaw > 0 ? Math.min(90, Math.max(1, Math.floor(daysRaw))) : 90;
           const actionFilter = (q.get("action") || "").slice(0, 60);
           const since = Date.now() - days * 864e5;
           const names = (await listAllKeys(env, "audit:")).sort().reverse();
           const events = [];
+          let skipped = 0;
           for (const n of names) {
-            const at = n.split(":")[1] ? Date.parse(n.slice(6, 30)) : NaN;
             const raw = await env.APPS_KV.get(n);
-            if (!raw) continue;
+            if (!raw) {
+              skipped++;
+              continue;
+            }
             let e;
             try {
               e = JSON.parse(raw);
             } catch {
+              skipped++;
+              continue;
+            }
+            if (!e || typeof e !== "object" || isNaN(Date.parse(e.at))) {
+              skipped++;
               continue;
             }
             if (Date.parse(e.at) < since) continue;
             if (actionFilter && !(e.action || "").includes(actionFilter)) continue;
-            events.push(e);
-            if (events.length >= 5e3) break;
+            events.push({ at: e.at, actor: e.actor, action: e.action, detail: e.detail || {} });
           }
-          await audit(env, p.username, "audit.export", { format, days, count: events.length });
+          await audit(
+            env,
+            p.username,
+            "audit.export",
+            { format, days, count: events.length, skipped }
+          );
           const stamp = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
           if (format === "csv") {
-            const esc = (v) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
-            const rows = [["at", "actor", "action", "code", "status", "detail"].join(",")];
+            const esc = (v) => {
+              let t = String(v ?? "");
+              if (/^[=+\-@]/.test(t)) t = "'" + t;
+              return '"' + t.replaceAll('"', '""') + '"';
+            };
+            const rows = [["at", "actor", "action", "detail"].join(",")];
             for (const e of events) rows.push([
               e.at,
               e.actor,
               e.action,
-              e.detail?.code || "",
-              e.detail?.status || "",
               JSON.stringify(e.detail || {})
             ].map(esc).join(","));
             return new Response(rows.join("\n"), { headers: {
               "content-type": "text/csv; charset=utf-8",
               "content-disposition": `attachment; filename="audit-${stamp}.csv"`,
-              "cache-control": "no-store"
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff"
             } });
           }
           return new Response(JSON.stringify({
             exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
             days,
             count: events.length,
+            skipped,
             events
           }, null, 2), { headers: {
             "content-type": "application/json; charset=utf-8",
             "content-disposition": `attachment; filename="audit-${stamp}.json"`,
-            "cache-control": "no-store"
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff"
           } });
         }
         if (path === "/api/admin/users" && req.method === "GET") {
