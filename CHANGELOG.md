@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 — 2026-12-19
+
+- Per-account backup space (10 MB default quota, admin-adjustable): gzip-compressed
+  project snapshots (current version or full version history, icons included),
+  restore as a new project or overwrite the same link as a new version,
+  download, delete. Quota counts compressed bytes; SHA-256 verified on restore;
+  decompression size capped; backups removed when the account is deleted.
+  Admin overview shows per-account usage and total committed quota.
+- Tests: 126 passing.
+
 ## 1.3.0 — 2026-12-19
 
 - Liquid-glass UI: floating capsule tab bar, FAB, login card and sticky header use real

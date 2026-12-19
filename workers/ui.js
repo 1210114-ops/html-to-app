@@ -147,7 +147,7 @@ async function boot() {
 function renderTabs() {
   tabsEl.hidden = false; fab.hidden = false;
   fab.onclick = () => showTab("upload");
-  const defs = [["projects", "📱 專案"], ["upload", "⬆️ 上傳"]];
+  const defs = [["projects", "📱 專案"], ["upload", "⬆️ 上傳"], ["backups", "💾 備份"]];
   if (me.role === "admin") defs.push(["overview", "📊 總覽"], ["accounts", "👥 帳號"]);
   defs.push(["settings", "⚙️ 設定"]);
   tabsEl.replaceChildren(...defs.map(([id, label]) => {
@@ -158,7 +158,7 @@ function renderTabs() {
 function showTab(id) {
   currentTab = id;
   for (const b of tabsEl.children) b.className = b.dataset.tab === id ? "active" : "";
-  ({ projects: renderProjects, upload: renderUpload, overview: renderOverview,
+  ({ projects: renderProjects, upload: renderUpload, backups: renderBackups, overview: renderOverview,
      accounts: renderAccounts, settings: () => renderSettings() })[id]();
   window.scrollTo(0, 0);
 }
@@ -258,6 +258,13 @@ async function renderDetail(p) {
       catch (e) { errBox.textContent = e.message; }
     }),
     btn("下載 HTML", "small", () => { location.href = "/api/projects/" + proj.id + "/download"; }),
+    btn("備份此專案", "small", async () => {
+      const includeVersions = confirm("備份「" + proj.title + "」到個人備份空間（10MB 配額）？\n按確定 = 含全部版本；按取消 = 只備目前版本。");
+      try {
+        const d = await apiJson("/api/backups", "POST", { projectId: proj.id, includeVersions });
+        alert("備份完成，用量 " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes));
+      } catch (e) { errBox.textContent = e.message; }
+    }),
     btn("刪除專案", "small danger", async () => {
       if (!confirm("確定刪除「" + proj.title + "」？所有版本將一併刪除，連結失效。")) return;
       try { await api("/api/projects/" + proj.id, { method: "DELETE" }); showTab("projects"); }
@@ -386,7 +393,7 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   auditCard.append(el("h2", "", "最近活動"),
     ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action)) : [el("p", "muted", "尚無紀錄")]));
-  app.replaceChildren(card, await maintenanceCard(), auditCard);
+  app.replaceChildren(card, await adminBackupsCard(), await maintenanceCard(), auditCard);
 }
 
 // ---------- 帳號管理 ----------
@@ -431,6 +438,16 @@ async function renderAccounts() {
         try { await apiJson("/api/admin/users/" + encodeURIComponent(u.username), "PATCH", { password: pw }); alert("已重設，該帳號所有登入已失效"); }
         catch (e) { errBox.textContent = e.message; }
       }),
+      btn("備份配額", "small", async () => {
+        const mb = prompt("輸入 " + u.username + " 的備份配額（MB，預設 10）",
+          String(Math.round((u.backupQuotaBytes || 10485760) / 1048576)));
+        if (mb == null) return;
+        try {
+          await apiJson("/api/admin/users/" + encodeURIComponent(u.username), "PATCH",
+            { backupQuotaBytes: Math.round(Number(mb) * 1048576) });
+          renderAccounts();
+        } catch (e) { errBox.textContent = e.message; }
+      }),
       btn("刪除", "small danger", async () => {
         if (!confirm("刪除帳號 " + u.username + "？其專案保留，歸管理員管理。")) return;
         try { await api("/api/admin/users/" + encodeURIComponent(u.username), { method: "DELETE" }); renderAccounts(); }
@@ -463,6 +480,72 @@ function renderSettings(notice) {
   card.append(errBox, okBox, el("h3", "", "登出"),
     btn("登出", "", async () => { await apiJson("/api/logout", "POST", {}).catch(() => {}); location.reload(); }));
   app.replaceChildren(card);
+}
+
+
+// ---------- 備份空間 ----------
+async function renderBackups() {
+  app.replaceChildren(el("p", "muted", "載入中…"));
+  let d;
+  try { d = await api("/api/backups"); }
+  catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
+  const pct = Math.min(100, d.usedBytes / d.quotaBytes * 100);
+  const head = el("div", "card");
+  const gauge = el("div", "gauge"); const fill = el("div");
+  fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
+  head.append(el("h2", "", "個人備份空間"), gauge,
+    el("p", "muted", fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes) +
+      "（" + pct.toFixed(1) + "%，gzip 壓縮後計）· 共 " + d.backups.length + " 個備份"),
+    el("p", "muted", "在專案詳情頁按「備份此專案」建立快照。"));
+  const errBox = el("div", "err");
+  const cards = [head, errBox];
+  if (!d.backups.length) cards.push(el("div", "card", "尚無備份。"));
+  for (const b of d.backups) {
+    const card = el("div", "card");
+    card.append(el("h2", "", b.title),
+      el("p", "muted", "v" + b.version + (b.includeVersions ? "（含全部版本）" : "") +
+        " · " + fmtTime(b.createdAt) + " · " + fmtBytes(b.storedBytes) +
+        "（原始 " + fmtBytes(b.rawBytes) + "）" + (b.note ? " · " + b.note : "")));
+    const row = el("div", "row");
+    row.append(
+      btn("還原成新專案", "small", async () => {
+        if (!confirm("把「" + b.title + "」v" + b.version + " 還原成新專案（新連結）？")) return;
+        try {
+          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST", { mode: "new" });
+          alert("已還原：" + r.project.url); showTab("projects");
+        } catch (e) { errBox.textContent = e.message; }
+      }),
+      btn("覆蓋原連結", "small", async () => {
+        if (!confirm("把備份內容作為新版本覆蓋原專案同連結？版本歷史保留，可再回滾。")) return;
+        try {
+          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST", { mode: "overwrite" });
+          alert("已覆蓋，目前 v" + r.project.currentVersion + "：" + r.project.url);
+        } catch (e) { errBox.textContent = e.message; }
+      }),
+      btn("下載", "small", () => { location.href = "/api/backups/" + b.id + "/download"; }),
+      btn("刪除", "small danger", async () => {
+        if (!confirm("刪除此備份？")) return;
+        try { await api("/api/backups/" + b.id, { method: "DELETE" }); renderBackups(); }
+        catch (e) { errBox.textContent = e.message; }
+      }));
+    card.append(row);
+    cards.push(card);
+  }
+  app.replaceChildren(...cards);
+}
+
+async function adminBackupsCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "備份空間用量"));
+  try {
+    const d = await api("/api/admin/backups");
+    card.append(el("p", "muted", "總用量 " + fmtBytes(d.totalUsedBytes) +
+      " · 已承諾配額 " + fmtBytes(d.totalCommittedBytes) + "（帳號數 × 各自配額）"),
+      ...d.users.map((u) => el("div", "row",
+        u.username + "：" + fmtBytes(u.usedBytes) + " / " + fmtBytes(u.quotaBytes) +
+        "（" + u.backups + " 個備份）")));
+  } catch (e) { card.append(el("p", "err", e.message)); }
+  return card;
 }
 
 // ---------- 維護模式 ----------

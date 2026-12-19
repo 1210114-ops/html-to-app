@@ -16,6 +16,8 @@ import {
   publishVersion, rollbackVersion, deleteProject, listProjects, storageStats,
 } from "./projects.js";
 import { renderPage } from "./ui.js";
+import { createBackup, listBackups, usedBytes, backupQuota, restoreBackup,
+  deleteBackup, deleteAllBackups, readBackupPayload, DEFAULT_BACKUP_QUOTA } from "./backups.js";
 import { getMaintenance, clearMaintenanceCache, maintenanceActive,
   publicMaintenance, retryAfterSeconds } from "./maintenance.js";
 
@@ -120,7 +122,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.3.0", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.4.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -312,6 +314,69 @@ export default {
         return json({ ok: true, id: del[1], deleted: true });
       }
 
+
+      if (path === "/api/backups" && req.method === "GET") {
+        const auth = await requireAuth(req, env, rid);
+        if (auth.response) return auth.response;
+        const metas = await listBackups(env, auth.principal.username);
+        return json({ ok: true, backups: metas, usedBytes: usedBytes(metas),
+          quotaBytes: await backupQuota(env, auth.principal.username) });
+      }
+      if (path === "/api/backups" && req.method === "POST") {
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        const body = await readJson(req);
+        const meta = body.projectId ? await getMeta(env, String(body.projectId)) : null;
+        if (!meta || meta.deleted) return err("VALIDATE", "專案不存在", 404, rid);
+        if (!canAccessProject(auth.principal, meta))
+          return err("FORBIDDEN", "無權備份此專案", 403, rid);
+        const r = await createBackup(env, auth.principal, {
+          projectId: meta.id, note: body.note, includeVersions: !!body.includeVersions });
+        if (r.error) return err(r.error[0], r.error[1], r.error[2], rid);
+        return json({ ok: true, backup: r.backup, usedBytes: r.usedBytes, quotaBytes: r.quotaBytes });
+      }
+      const bk = path.match(/^\/api\/backups\/([A-Za-z0-9_-]{16,})(\/restore|\/download)?$/);
+      if (bk) {
+        const [, bid, sub] = bk;
+        const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
+        if (auth.response) return auth.response;
+        try {
+          if (!sub && req.method === "DELETE") {
+            const okDel = await deleteBackup(env, auth.principal.username, auth.principal.username, bid);
+            if (!okDel) return err("VALIDATE", "備份不存在", 404, rid);
+            const metas = await listBackups(env, auth.principal.username);
+            return json({ ok: true, deleted: bid, usedBytes: usedBytes(metas),
+              quotaBytes: await backupQuota(env, auth.principal.username) });
+          }
+          if (sub === "/download" && req.method === "GET") {
+            const got = await readBackupPayload(env, auth.principal.username, bid);
+            if (!got) return err("VALIDATE", "備份不存在", 404, rid);
+            const isBundle = !!got.payload.versions;
+            return new Response(isBundle ? JSON.stringify(got.payload, null, 2) : got.payload.html, {
+              headers: { "content-type": isBundle ? "application/json" : "text/html; charset=utf-8",
+                "content-disposition": `attachment; filename="backup-${bid}.${isBundle ? "json" : "html"}"`,
+                "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+          }
+          if (sub === "/restore" && req.method === "POST") {
+            const body = await readJson(req);
+            const r = await restoreBackup(env, auth.principal, bid,
+              { mode: body.mode === "overwrite" ? "overwrite" : "new", expectedRev: body.expectedRev });
+            if (r.error) return err(r.error[0], r.error[1], r.error[2], rid);
+            return json({ ok: true, mode: r.mode,
+              project: publicMeta(r.project, appsOrigin(env)) });
+          }
+        } catch (e) {
+          if (e.code === "CONFLICT")
+            return err("CONFLICT", "專案已被其他操作更新，請重新整理", 409, rid);
+          if (e.message === "BACKUP_CORRUPT" || e.message === "BACKUP_MISSING")
+            return err("STORE", "備份資料損壞或遺失", 503, rid);
+          if (e.message === "BACKUP_TOO_LARGE")
+            return err("VALIDATE", "備份解壓後超過上限", 413, rid);
+          throw e;
+        }
+        return err("VALIDATE", "路徑不存在", 404, rid);
+      }
+
       if (path.startsWith("/api/admin/")) {
         const auth = await requireAuth(req, env, rid,
           { role: "admin", mutation: req.method !== "GET" });
@@ -340,6 +405,26 @@ export default {
           await audit(env, p.username, "maintenance.update",
             { enabled: cfg.enabled, contentMaintenance: cfg.contentMaintenance });
           return json({ ok: true, maintenance: cfg, active: maintenanceActive(cfg) });
+        }
+
+        if (path === "/api/admin/backups" && req.method === "GET") {
+          const rows = [];
+          let totalUsed = 0, totalCommitted = 0;
+          for (const n of await listUsernames(env)) {
+            const metas = await listBackups(env, n);
+            const quota = await backupQuota(env, n);
+            const used = usedBytes(metas);
+            totalUsed += used; totalCommitted += quota;
+            rows.push({ username: n, backups: metas.length, usedBytes: used, quotaBytes: quota });
+          }
+          return json({ ok: true, users: rows, totalUsedBytes: totalUsed,
+            totalCommittedBytes: totalCommitted });
+        }
+        const adminBk = path.match(/^\/api\/admin\/backups\/([A-Za-z0-9_.-]{2,32})\/([A-Za-z0-9_-]{16,})$/);
+        if (adminBk && req.method === "DELETE") {
+          const okDel = await deleteBackup(env, p.username, adminBk[1], adminBk[2]);
+          if (!okDel) return err("VALIDATE", "備份不存在", 404, rid);
+          return json({ ok: true, deleted: adminBk[2] });
         }
 
         if (path === "/api/admin/stats" && req.method === "GET")
@@ -388,6 +473,7 @@ export default {
               return err("VALIDATE", "不可刪除自己的帳號", 400, rid);
             const guard = await guardLastAdmin(env, target, rid);
             if (guard) return guard;
+            await deleteAllBackups(env, target.username);
             await removeUser(env, target.username);
             await audit(env, p.username, "account.delete", { username: target.username });
             return json({ ok: true, deleted: target.username });
@@ -403,6 +489,12 @@ export default {
           }
           if (body.role && ["admin", "user"].includes(body.role)) target.role = body.role;
           if (typeof body.disabled === "boolean") target.disabled = body.disabled;
+          if (body.backupQuotaBytes != null) {
+            const q = Number(body.backupQuotaBytes);
+            if (!Number.isFinite(q) || q < 0 || q > 1024 * 1024 * 1024)
+              return err("VALIDATE", "備份配額不符", 400, rid);
+            target.backupQuotaBytes = Math.floor(q);
+          }
           if (body.password) {
             if (!validPassword(body.password)) return err("VALIDATE", "密碼至少 10 字", 400, rid);
             target.pw = await hashPassword(env, body.password);

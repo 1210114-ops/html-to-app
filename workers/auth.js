@@ -79,6 +79,7 @@ export const publicUser = (u) => ({
   username: u.username, role: u.role, disabled: !!u.disabled,
   mustChangePassword: !!u.mustChangePassword,
   createdAt: u.createdAt, createdBy: u.createdBy, lastLoginAt: u.lastLoginAt || null,
+  backupQuotaBytes: u.backupQuotaBytes || null,
 });
 
 export async function audit(env, actor, action, detail = {}) {

@@ -128,7 +128,8 @@ var publicUser = (u) => ({
   mustChangePassword: !!u.mustChangePassword,
   createdAt: u.createdAt,
   createdBy: u.createdBy,
-  lastLoginAt: u.lastLoginAt || null
+  lastLoginAt: u.lastLoginAt || null,
+  backupQuotaBytes: u.backupQuotaBytes || null
 });
 async function audit(env, actor, action, detail = {}) {
   const key = `audit:${(/* @__PURE__ */ new Date()).toISOString()}:${randomToken(6)}`;
@@ -663,7 +664,7 @@ async function boot() {
 function renderTabs() {
   tabsEl.hidden = false; fab.hidden = false;
   fab.onclick = () => showTab("upload");
-  const defs = [["projects", "\u{1F4F1} \u5C08\u6848"], ["upload", "\u2B06\uFE0F \u4E0A\u50B3"]];
+  const defs = [["projects", "\u{1F4F1} \u5C08\u6848"], ["upload", "\u2B06\uFE0F \u4E0A\u50B3"], ["backups", "\u{1F4BE} \u5099\u4EFD"]];
   if (me.role === "admin") defs.push(["overview", "\u{1F4CA} \u7E3D\u89BD"], ["accounts", "\u{1F465} \u5E33\u865F"]);
   defs.push(["settings", "\u2699\uFE0F \u8A2D\u5B9A"]);
   tabsEl.replaceChildren(...defs.map(([id, label]) => {
@@ -674,7 +675,7 @@ function renderTabs() {
 function showTab(id) {
   currentTab = id;
   for (const b of tabsEl.children) b.className = b.dataset.tab === id ? "active" : "";
-  ({ projects: renderProjects, upload: renderUpload, overview: renderOverview,
+  ({ projects: renderProjects, upload: renderUpload, backups: renderBackups, overview: renderOverview,
      accounts: renderAccounts, settings: () => renderSettings() })[id]();
   window.scrollTo(0, 0);
 }
@@ -774,6 +775,14 @@ async function renderDetail(p) {
       catch (e) { errBox.textContent = e.message; }
     }),
     btn("\u4E0B\u8F09 HTML", "small", () => { location.href = "/api/projects/" + proj.id + "/download"; }),
+    btn("\u5099\u4EFD\u6B64\u5C08\u6848", "small", async () => {
+      const includeVersions = confirm("\u5099\u4EFD\u300C" + proj.title + "\u300D\u5230\u500B\u4EBA\u5099\u4EFD\u7A7A\u9593\uFF0810MB \u914D\u984D\uFF09\uFF1F
+\u6309\u78BA\u5B9A = \u542B\u5168\u90E8\u7248\u672C\uFF1B\u6309\u53D6\u6D88 = \u53EA\u5099\u76EE\u524D\u7248\u672C\u3002");
+      try {
+        const d = await apiJson("/api/backups", "POST", { projectId: proj.id, includeVersions });
+        alert("\u5099\u4EFD\u5B8C\u6210\uFF0C\u7528\u91CF " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes));
+      } catch (e) { errBox.textContent = e.message; }
+    }),
     btn("\u522A\u9664\u5C08\u6848", "small danger", async () => {
       if (!confirm("\u78BA\u5B9A\u522A\u9664\u300C" + proj.title + "\u300D\uFF1F\u6240\u6709\u7248\u672C\u5C07\u4E00\u4F75\u522A\u9664\uFF0C\u9023\u7D50\u5931\u6548\u3002")) return;
       try { await api("/api/projects/" + proj.id, { method: "DELETE" }); showTab("projects"); }
@@ -902,7 +911,7 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   auditCard.append(el("h2", "", "\u6700\u8FD1\u6D3B\u52D5"),
     ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " \xB7 " + e.actor + " \xB7 " + e.action)) : [el("p", "muted", "\u5C1A\u7121\u7D00\u9304")]));
-  app.replaceChildren(card, await maintenanceCard(), auditCard);
+  app.replaceChildren(card, await adminBackupsCard(), await maintenanceCard(), auditCard);
 }
 
 // ---------- \u5E33\u865F\u7BA1\u7406 ----------
@@ -947,6 +956,16 @@ async function renderAccounts() {
         try { await apiJson("/api/admin/users/" + encodeURIComponent(u.username), "PATCH", { password: pw }); alert("\u5DF2\u91CD\u8A2D\uFF0C\u8A72\u5E33\u865F\u6240\u6709\u767B\u5165\u5DF2\u5931\u6548"); }
         catch (e) { errBox.textContent = e.message; }
       }),
+      btn("\u5099\u4EFD\u914D\u984D", "small", async () => {
+        const mb = prompt("\u8F38\u5165 " + u.username + " \u7684\u5099\u4EFD\u914D\u984D\uFF08MB\uFF0C\u9810\u8A2D 10\uFF09",
+          String(Math.round((u.backupQuotaBytes || 10485760) / 1048576)));
+        if (mb == null) return;
+        try {
+          await apiJson("/api/admin/users/" + encodeURIComponent(u.username), "PATCH",
+            { backupQuotaBytes: Math.round(Number(mb) * 1048576) });
+          renderAccounts();
+        } catch (e) { errBox.textContent = e.message; }
+      }),
       btn("\u522A\u9664", "small danger", async () => {
         if (!confirm("\u522A\u9664\u5E33\u865F " + u.username + "\uFF1F\u5176\u5C08\u6848\u4FDD\u7559\uFF0C\u6B78\u7BA1\u7406\u54E1\u7BA1\u7406\u3002")) return;
         try { await api("/api/admin/users/" + encodeURIComponent(u.username), { method: "DELETE" }); renderAccounts(); }
@@ -979,6 +998,72 @@ function renderSettings(notice) {
   card.append(errBox, okBox, el("h3", "", "\u767B\u51FA"),
     btn("\u767B\u51FA", "", async () => { await apiJson("/api/logout", "POST", {}).catch(() => {}); location.reload(); }));
   app.replaceChildren(card);
+}
+
+
+// ---------- \u5099\u4EFD\u7A7A\u9593 ----------
+async function renderBackups() {
+  app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+  let d;
+  try { d = await api("/api/backups"); }
+  catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
+  const pct = Math.min(100, d.usedBytes / d.quotaBytes * 100);
+  const head = el("div", "card");
+  const gauge = el("div", "gauge"); const fill = el("div");
+  fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
+  head.append(el("h2", "", "\u500B\u4EBA\u5099\u4EFD\u7A7A\u9593"), gauge,
+    el("p", "muted", fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes) +
+      "\uFF08" + pct.toFixed(1) + "%\uFF0Cgzip \u58D3\u7E2E\u5F8C\u8A08\uFF09\xB7 \u5171 " + d.backups.length + " \u500B\u5099\u4EFD"),
+    el("p", "muted", "\u5728\u5C08\u6848\u8A73\u60C5\u9801\u6309\u300C\u5099\u4EFD\u6B64\u5C08\u6848\u300D\u5EFA\u7ACB\u5FEB\u7167\u3002"));
+  const errBox = el("div", "err");
+  const cards = [head, errBox];
+  if (!d.backups.length) cards.push(el("div", "card", "\u5C1A\u7121\u5099\u4EFD\u3002"));
+  for (const b of d.backups) {
+    const card = el("div", "card");
+    card.append(el("h2", "", b.title),
+      el("p", "muted", "v" + b.version + (b.includeVersions ? "\uFF08\u542B\u5168\u90E8\u7248\u672C\uFF09" : "") +
+        " \xB7 " + fmtTime(b.createdAt) + " \xB7 " + fmtBytes(b.storedBytes) +
+        "\uFF08\u539F\u59CB " + fmtBytes(b.rawBytes) + "\uFF09" + (b.note ? " \xB7 " + b.note : "")));
+    const row = el("div", "row");
+    row.append(
+      btn("\u9084\u539F\u6210\u65B0\u5C08\u6848", "small", async () => {
+        if (!confirm("\u628A\u300C" + b.title + "\u300Dv" + b.version + " \u9084\u539F\u6210\u65B0\u5C08\u6848\uFF08\u65B0\u9023\u7D50\uFF09\uFF1F")) return;
+        try {
+          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST", { mode: "new" });
+          alert("\u5DF2\u9084\u539F\uFF1A" + r.project.url); showTab("projects");
+        } catch (e) { errBox.textContent = e.message; }
+      }),
+      btn("\u8986\u84CB\u539F\u9023\u7D50", "small", async () => {
+        if (!confirm("\u628A\u5099\u4EFD\u5167\u5BB9\u4F5C\u70BA\u65B0\u7248\u672C\u8986\u84CB\u539F\u5C08\u6848\u540C\u9023\u7D50\uFF1F\u7248\u672C\u6B77\u53F2\u4FDD\u7559\uFF0C\u53EF\u518D\u56DE\u6EFE\u3002")) return;
+        try {
+          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST", { mode: "overwrite" });
+          alert("\u5DF2\u8986\u84CB\uFF0C\u76EE\u524D v" + r.project.currentVersion + "\uFF1A" + r.project.url);
+        } catch (e) { errBox.textContent = e.message; }
+      }),
+      btn("\u4E0B\u8F09", "small", () => { location.href = "/api/backups/" + b.id + "/download"; }),
+      btn("\u522A\u9664", "small danger", async () => {
+        if (!confirm("\u522A\u9664\u6B64\u5099\u4EFD\uFF1F")) return;
+        try { await api("/api/backups/" + b.id, { method: "DELETE" }); renderBackups(); }
+        catch (e) { errBox.textContent = e.message; }
+      }));
+    card.append(row);
+    cards.push(card);
+  }
+  app.replaceChildren(...cards);
+}
+
+async function adminBackupsCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "\u5099\u4EFD\u7A7A\u9593\u7528\u91CF"));
+  try {
+    const d = await api("/api/admin/backups");
+    card.append(el("p", "muted", "\u7E3D\u7528\u91CF " + fmtBytes(d.totalUsedBytes) +
+      " \xB7 \u5DF2\u627F\u8AFE\u914D\u984D " + fmtBytes(d.totalCommittedBytes) + "\uFF08\u5E33\u865F\u6578 \xD7 \u5404\u81EA\u914D\u984D\uFF09"),
+      ...d.users.map((u) => el("div", "row",
+        u.username + "\uFF1A" + fmtBytes(u.usedBytes) + " / " + fmtBytes(u.quotaBytes) +
+        "\uFF08" + u.backups + " \u500B\u5099\u4EFD\uFF09")));
+  } catch (e) { card.append(el("p", "err", e.message)); }
+  return card;
 }
 
 // ---------- \u7DAD\u8B77\u6A21\u5F0F ----------
@@ -1041,6 +1126,211 @@ async function maintenanceCard() {
 boot();
 <\/script>
 </body></html>`;
+
+// workers/backups.js
+var DEFAULT_BACKUP_QUOTA = 10 * 1024 * 1024;
+var MAX_DECOMPRESSED = 32 * 1024 * 1024;
+var b64encode = (bytes) => {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192)
+    bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(bin);
+};
+var b64decode = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+async function gzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function gunzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_DECOMPRESSED) throw new Error("BACKUP_TOO_LARGE");
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+async function sha256Hex2(bytes) {
+  const d = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function backupQuota(env, username) {
+  const u = await getUser(env, username);
+  return u && u.backupQuotaBytes || DEFAULT_BACKUP_QUOTA;
+}
+async function listBackups(env, username) {
+  const listed = await env.APPS_KV.list({ prefix: `backupmeta:${username}:`, limit: 1e3 });
+  const metas = [];
+  for (const k of listed.keys) {
+    const raw = await env.APPS_KV.get(k.name);
+    if (raw) metas.push(JSON.parse(raw));
+  }
+  metas.sort((a, b) => a.createdAt < b.createdAt ? 1 : -1);
+  return metas;
+}
+var usedBytes = (metas) => metas.reduce((s, m) => s + (m.storedBytes || 0), 0);
+async function saveIndex(env, username) {
+  const metas = await listBackups(env, username);
+  await env.APPS_KV.put(
+    `backupindex:${username}`,
+    JSON.stringify({ ids: metas.map((m) => m.id), usedBytes: usedBytes(metas) })
+  );
+  return metas;
+}
+async function createBackup(env, principal2, { projectId, note, includeVersions }) {
+  const meta = await getMeta(env, projectId);
+  if (!meta || meta.deleted) return { error: ["VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404] };
+  const migrated = await ensureMigrated(env, meta);
+  const m = normalizeMeta(migrated);
+  const readHtml = (v) => env.APPS_KV.get(`html:${projectId}:v${v}`);
+  const html = await readHtml(m.currentVersion);
+  if (!html) return { error: ["STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528", 503] };
+  const cur = m.versions.find((v) => v.v === m.currentVersion);
+  let icons = null;
+  if (cur && cur.iconVersion) {
+    const i180 = await env.APPS_KV.get(`icon180:${projectId}:v${cur.iconVersion}`, "arrayBuffer");
+    const i512 = await env.APPS_KV.get(`icon512:${projectId}:v${cur.iconVersion}`, "arrayBuffer");
+    if (i180 && i512) icons = { icon180: b64encode(new Uint8Array(i180)), icon512: b64encode(new Uint8Array(i512)) };
+  }
+  const payload = {
+    title: m.title,
+    projectId,
+    version: m.currentVersion,
+    html,
+    icons,
+    versions: null
+  };
+  if (includeVersions) {
+    payload.versions = [];
+    for (const v of m.versions) {
+      const vh = v.v === m.currentVersion ? html : await readHtml(v.v);
+      if (vh) payload.versions.push({ v: v.v, html: vh, note: v.note || "", createdAt: v.createdAt });
+    }
+  }
+  const raw = new TextEncoder().encode(JSON.stringify(payload));
+  const gz = await gzip(raw);
+  const quota = await backupQuota(env, principal2.username);
+  const used = usedBytes(await listBackups(env, principal2.username));
+  if (used + gz.length > quota)
+    return {
+      error: [
+        "BACKUP_QUOTA",
+        `\u5099\u4EFD\u7A7A\u9593\u4E0D\u8DB3\uFF1A\u5DF2\u7528 ${used} / ${quota} bytes\uFF0C\u6B64\u5099\u4EFD\u9700 ${gz.length} bytes\uFF0C\u8ACB\u5148\u522A\u9664\u820A\u5099\u4EFD`,
+        409
+      ],
+      usedBytes: used,
+      quotaBytes: quota,
+      neededBytes: gz.length
+    };
+  const id = newAppId();
+  const bmeta = {
+    id,
+    username: principal2.username,
+    projectId,
+    title: m.title,
+    version: m.currentVersion,
+    includeVersions: !!includeVersions,
+    note: String(note || "").slice(0, 200),
+    createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+    rawBytes: raw.length,
+    storedBytes: gz.length,
+    sha256: await sha256Hex2(raw),
+    hasIcon: !!icons
+  };
+  await env.APPS_KV.put(`backup:${principal2.username}:${id}`, gz);
+  await env.APPS_KV.put(`backupmeta:${principal2.username}:${id}`, JSON.stringify(bmeta));
+  await saveIndex(env, principal2.username);
+  await audit(
+    env,
+    principal2.username,
+    "backup.create",
+    { id, projectId, storedBytes: gz.length }
+  );
+  return { backup: bmeta, usedBytes: used + gz.length, quotaBytes: quota };
+}
+async function getBackupMeta(env, username, id) {
+  const raw = await env.APPS_KV.get(`backupmeta:${username}:${id}`);
+  return raw ? JSON.parse(raw) : null;
+}
+async function readBackupPayload(env, username, id) {
+  const bmeta = await getBackupMeta(env, username, id);
+  if (!bmeta) return null;
+  const gz = await env.APPS_KV.get(`backup:${username}:${id}`, "arrayBuffer");
+  if (!gz) throw new Error("BACKUP_MISSING");
+  const raw = await gunzip(new Uint8Array(gz));
+  if (await sha256Hex2(raw) !== bmeta.sha256) throw new Error("BACKUP_CORRUPT");
+  return { bmeta, payload: JSON.parse(new TextDecoder().decode(raw)) };
+}
+async function restoreBackup(env, principal2, id, { mode, expectedRev }) {
+  const { bmeta, payload } = await readBackupPayload(env, principal2.username, id);
+  const icons = payload.icons ? {
+    icon180Bytes: b64decode(payload.icons.icon180),
+    icon512Bytes: b64decode(payload.icons.icon512)
+  } : null;
+  const htmlBytes = new TextEncoder().encode(payload.html).length;
+  if (mode === "overwrite") {
+    const existing = await getMeta(env, payload.projectId);
+    if (!existing || existing.deleted)
+      return { error: ["VALIDATE", "\u539F\u5C08\u6848\u5DF2\u4E0D\u5B58\u5728\uFF0C\u53EA\u80FD\u9084\u539F\u6210\u65B0\u5C08\u6848", 404] };
+    if (principal2.role !== "admin" && existing.owner !== principal2.username)
+      return { error: ["FORBIDDEN", "\u7121\u6B0A\u8986\u84CB\u6B64\u5C08\u6848", 403] };
+    const meta2 = await publishVersion(env, principal2, {
+      id: existing.id,
+      existingMeta: existing,
+      html: payload.html,
+      fileSize: htmlBytes,
+      fileName: "backup.html",
+      title: payload.title,
+      note: `\u9084\u539F\u5099\u4EFD v${bmeta.version}`,
+      icons,
+      expectedRev
+    });
+    await audit(env, principal2.username, "backup.restore", { id, mode, projectId: meta2.id });
+    return { project: meta2, mode };
+  }
+  const newId = newAppId();
+  const meta = await publishVersion(env, principal2, {
+    id: newId,
+    existingMeta: null,
+    html: payload.html,
+    fileSize: htmlBytes,
+    fileName: "backup.html",
+    title: (payload.title + "\uFF08\u9084\u539F\uFF09").slice(0, 120),
+    note: `\u9084\u539F\u5099\u4EFD v${bmeta.version}`,
+    icons
+  });
+  await audit(env, principal2.username, "backup.restore", { id, mode: "new", projectId: meta.id });
+  return { project: meta, mode: "new" };
+}
+async function deleteBackup(env, actor, username, id) {
+  const bmeta = await getBackupMeta(env, username, id);
+  if (!bmeta) return false;
+  await env.APPS_KV.delete(`backup:${username}:${id}`);
+  await env.APPS_KV.delete(`backupmeta:${username}:${id}`);
+  await saveIndex(env, username);
+  await audit(env, actor, "backup.delete", { id, username });
+  return true;
+}
+async function deleteAllBackups(env, username) {
+  const metas = await listBackups(env, username);
+  for (const m of metas) {
+    await env.APPS_KV.delete(`backup:${username}:${m.id}`);
+    await env.APPS_KV.delete(`backupmeta:${username}:${m.id}`);
+  }
+  await env.APPS_KV.delete(`backupindex:${username}`);
+  return metas.length;
+}
 
 // workers/maintenance.js
 var cache = null;
@@ -1204,7 +1494,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.3.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.4.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -1417,6 +1707,89 @@ var upload_default = {
         await deleteProject(env, auth.principal, meta);
         return json({ ok: true, id: del[1], deleted: true });
       }
+      if (path === "/api/backups" && req.method === "GET") {
+        const auth = await requireAuth(req, env, rid);
+        if (auth.response) return auth.response;
+        const metas = await listBackups(env, auth.principal.username);
+        return json({
+          ok: true,
+          backups: metas,
+          usedBytes: usedBytes(metas),
+          quotaBytes: await backupQuota(env, auth.principal.username)
+        });
+      }
+      if (path === "/api/backups" && req.method === "POST") {
+        const auth = await requireAuth(req, env, rid, { mutation: true });
+        if (auth.response) return auth.response;
+        const body = await readJson(req);
+        const meta = body.projectId ? await getMeta(env, String(body.projectId)) : null;
+        if (!meta || meta.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
+        if (!canAccessProject(auth.principal, meta))
+          return err("FORBIDDEN", "\u7121\u6B0A\u5099\u4EFD\u6B64\u5C08\u6848", 403, rid);
+        const r = await createBackup(env, auth.principal, {
+          projectId: meta.id,
+          note: body.note,
+          includeVersions: !!body.includeVersions
+        });
+        if (r.error) return err(r.error[0], r.error[1], r.error[2], rid);
+        return json({ ok: true, backup: r.backup, usedBytes: r.usedBytes, quotaBytes: r.quotaBytes });
+      }
+      const bk = path.match(/^\/api\/backups\/([A-Za-z0-9_-]{16,})(\/restore|\/download)?$/);
+      if (bk) {
+        const [, bid, sub] = bk;
+        const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
+        if (auth.response) return auth.response;
+        try {
+          if (!sub && req.method === "DELETE") {
+            const okDel = await deleteBackup(env, auth.principal.username, auth.principal.username, bid);
+            if (!okDel) return err("VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404, rid);
+            const metas = await listBackups(env, auth.principal.username);
+            return json({
+              ok: true,
+              deleted: bid,
+              usedBytes: usedBytes(metas),
+              quotaBytes: await backupQuota(env, auth.principal.username)
+            });
+          }
+          if (sub === "/download" && req.method === "GET") {
+            const got = await readBackupPayload(env, auth.principal.username, bid);
+            if (!got) return err("VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404, rid);
+            const isBundle = !!got.payload.versions;
+            return new Response(isBundle ? JSON.stringify(got.payload, null, 2) : got.payload.html, {
+              headers: {
+                "content-type": isBundle ? "application/json" : "text/html; charset=utf-8",
+                "content-disposition": `attachment; filename="backup-${bid}.${isBundle ? "json" : "html"}"`,
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff"
+              }
+            });
+          }
+          if (sub === "/restore" && req.method === "POST") {
+            const body = await readJson(req);
+            const r = await restoreBackup(
+              env,
+              auth.principal,
+              bid,
+              { mode: body.mode === "overwrite" ? "overwrite" : "new", expectedRev: body.expectedRev }
+            );
+            if (r.error) return err(r.error[0], r.error[1], r.error[2], rid);
+            return json({
+              ok: true,
+              mode: r.mode,
+              project: publicMeta(r.project, appsOrigin(env))
+            });
+          }
+        } catch (e) {
+          if (e.code === "CONFLICT")
+            return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406", 409, rid);
+          if (e.message === "BACKUP_CORRUPT" || e.message === "BACKUP_MISSING")
+            return err("STORE", "\u5099\u4EFD\u8CC7\u6599\u640D\u58DE\u6216\u907A\u5931", 503, rid);
+          if (e.message === "BACKUP_TOO_LARGE")
+            return err("VALIDATE", "\u5099\u4EFD\u89E3\u58D3\u5F8C\u8D85\u904E\u4E0A\u9650", 413, rid);
+          throw e;
+        }
+        return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
+      }
       if (path.startsWith("/api/admin/")) {
         const auth = await requireAuth(
           req,
@@ -1457,6 +1830,30 @@ var upload_default = {
             { enabled: cfg.enabled, contentMaintenance: cfg.contentMaintenance }
           );
           return json({ ok: true, maintenance: cfg, active: maintenanceActive(cfg) });
+        }
+        if (path === "/api/admin/backups" && req.method === "GET") {
+          const rows = [];
+          let totalUsed = 0, totalCommitted = 0;
+          for (const n of await listUsernames(env)) {
+            const metas = await listBackups(env, n);
+            const quota = await backupQuota(env, n);
+            const used = usedBytes(metas);
+            totalUsed += used;
+            totalCommitted += quota;
+            rows.push({ username: n, backups: metas.length, usedBytes: used, quotaBytes: quota });
+          }
+          return json({
+            ok: true,
+            users: rows,
+            totalUsedBytes: totalUsed,
+            totalCommittedBytes: totalCommitted
+          });
+        }
+        const adminBk = path.match(/^\/api\/admin\/backups\/([A-Za-z0-9_.-]{2,32})\/([A-Za-z0-9_-]{16,})$/);
+        if (adminBk && req.method === "DELETE") {
+          const okDel = await deleteBackup(env, p.username, adminBk[1], adminBk[2]);
+          if (!okDel) return err("VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404, rid);
+          return json({ ok: true, deleted: adminBk[2] });
         }
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });
@@ -1508,6 +1905,7 @@ var upload_default = {
               return err("VALIDATE", "\u4E0D\u53EF\u522A\u9664\u81EA\u5DF1\u7684\u5E33\u865F", 400, rid);
             const guard = await guardLastAdmin(env, target, rid);
             if (guard) return guard;
+            await deleteAllBackups(env, target.username);
             await removeUser(env, target.username);
             await audit(env, p.username, "account.delete", { username: target.username });
             return json({ ok: true, deleted: target.username });
@@ -1523,6 +1921,12 @@ var upload_default = {
           }
           if (body.role && ["admin", "user"].includes(body.role)) target.role = body.role;
           if (typeof body.disabled === "boolean") target.disabled = body.disabled;
+          if (body.backupQuotaBytes != null) {
+            const q = Number(body.backupQuotaBytes);
+            if (!Number.isFinite(q) || q < 0 || q > 1024 * 1024 * 1024)
+              return err("VALIDATE", "\u5099\u4EFD\u914D\u984D\u4E0D\u7B26", 400, rid);
+            target.backupQuotaBytes = Math.floor(q);
+          }
           if (body.password) {
             if (!validPassword(body.password)) return err("VALIDATE", "\u5BC6\u78BC\u81F3\u5C11 10 \u5B57", 400, rid);
             target.pw = await hashPassword(env, body.password);

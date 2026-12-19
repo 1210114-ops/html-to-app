@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.3.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.4.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -335,6 +335,74 @@ check("maintenance off restores access", (await get("/api/projects", aliceCookie
   && (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
 const audit2 = await (await get("/api/admin/audit", adminCookie)).json();
 check("maintenance audited", audit2.events.some((e) => e.action === "maintenance.update"));
+
+
+// --- backup space (10MB/account) ---
+const bkList0 = await (await get("/api/backups", aliceCookie3)).json();
+check("backup quota default 10MB", bkList0.quotaBytes === 10485760 && bkList0.usedBytes === 0);
+const bk1 = await post("/api/backups", { projectId: pid, note: "測試備份" }, aliceCookie3);
+const bk1Json = await bk1.json();
+check("create backup ok + compressed", bk1.status === 200 && bk1Json.backup.storedBytes > 0
+  && bk1Json.usedBytes === bk1Json.backup.storedBytes);
+const bkId = bk1Json.backup.id;
+check("backup stored gzipped in KV", store.get(`backup:alice:${bkId}`) instanceof Uint8Array);
+const bkDl = await get(`/api/backups/${bkId}/download`, aliceCookie3);
+check("backup download round-trip", bkDl.status === 200 && (await bkDl.text()).includes("<html>"));
+const bkRestoreNew = await post(`/api/backups/${bkId}/restore`, { mode: "new" }, aliceCookie3);
+const bkRestoreNewJson = await bkRestoreNew.json();
+check("restore as new project", bkRestoreNew.status === 200
+  && bkRestoreNewJson.project.id !== pid && bkRestoreNewJson.project.title.includes("還原"));
+const revBefore = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project.rev;
+const bkOverwrite = await post(`/api/backups/${bkId}/restore`,
+  { mode: "overwrite", expectedRev: revBefore }, aliceCookie3);
+check("restore overwrite same link new version", bkOverwrite.status === 200
+  && (await bkOverwrite.json()).project.id === pid);
+check("overwrite stale rev 409", (await post(`/api/backups/${bkId}/restore`,
+  { mode: "overwrite", expectedRev: revBefore }, aliceCookie3)).status === 409);
+const bkVersions = await post("/api/backups", { projectId: pid, includeVersions: true }, aliceCookie3);
+check("backup include versions", bkVersions.status === 200
+  && (await bkVersions.clone().json()).backup.includeVersions === true);
+const bkBundleDl = await get(`/api/backups/${(await bkVersions.json()).backup.id}/download`, aliceCookie3);
+check("bundle download is JSON with versions", (await bkBundleDl.json()).versions.length >= 2);
+// IDOR: admin-created second user cannot touch alice backups
+await post("/api/admin/users", { username: "carol", password: "carol-pass-123", role: "user" }, adminCookie);
+const carolCookie = cookieOf(await post("/api/login", { username: "carol", password: "carol-pass-123" }));
+check("IDOR backup download blocked", (await get(`/api/backups/${bkId}/download`, carolCookie)).status === 404);
+check("IDOR backup delete blocked", (await upload.fetch(new Request(`https://u/api/backups/${bkId}`,
+  { method: "DELETE", headers: { ...H, cookie: carolCookie } }), env)).status === 404);
+check("IDOR backup create on others project", (await post("/api/backups",
+  { projectId: pid }, carolCookie)).status === 403);
+// quota: shrink carol quota then backup own project exceeding it
+const carolUp = await (await uploadFile(carolCookie, htmlFile("Carol工具", "x".repeat(5000)))).json();
+await upload.fetch(new Request("https://u/api/admin/users/carol", { method: "PATCH",
+  headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ backupQuotaBytes: 10 }) }), env);
+const carolCookie2 = cookieOf(await post("/api/login", { username: "carol", password: "carol-pass-123" }));
+const bkQuota = await post("/api/backups", { projectId: carolUp.id }, carolCookie2);
+check("quota exceeded 409 BACKUP_QUOTA", bkQuota.status === 409
+  && (await bkQuota.json()).error.code === "BACKUP_QUOTA");
+// corrupt backup detection
+const savedGz = store.get(`backup:alice:${bkId}`);
+const corrupted = new Uint8Array(savedGz); corrupted[corrupted.length - 5] ^= 0xff;
+store.set(`backup:alice:${bkId}`, corrupted);
+check("corrupt backup rejected", [503, 500].includes(
+  (await get(`/api/backups/${bkId}/download`, aliceCookie3)).status));
+store.set(`backup:alice:${bkId}`, savedGz);
+// admin overview + delete + account cleanup
+const adminBk = await (await get("/api/admin/backups", adminCookie)).json();
+check("admin backup overview committed quota", adminBk.totalCommittedBytes >= 10485760
+  && adminBk.users.some((u) => u.username === "alice" && u.usedBytes > 0));
+const usedBefore = (await (await get("/api/backups", aliceCookie3)).json()).usedBytes;
+check("delete backup releases quota", (await upload.fetch(new Request(`https://u/api/backups/${bkId}`,
+  { method: "DELETE", headers: { ...H, cookie: aliceCookie3 } }), env)).status === 200
+  && (await (await get("/api/backups", aliceCookie3)).json()).usedBytes < usedBefore);
+await post("/api/backups", { projectId: carolUp.id }, adminCookie).catch(() => {});
+check("delete account cleans backups", (await upload.fetch(new Request("https://u/api/admin/users/carol",
+  { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env)).status === 200
+  && ![...store.keys()].some((k) => k.startsWith("backupmeta:carol:")));
+const audit3 = await (await get("/api/admin/audit", adminCookie)).json();
+check("backup audited", audit3.events.some((e) => e.action === "backup.create")
+  && audit3.events.some((e) => e.action === "backup.restore"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
