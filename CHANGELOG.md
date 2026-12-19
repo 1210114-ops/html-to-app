@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0
+
+- Account system: admin-created accounts only (no public registration), PBKDF2-SHA256
+  + pepper password hashing, revocable KV sessions, login rate limiting, CSRF
+  protection (custom header + Origin check), admin/user roles with per-project
+  ownership (IDOR-safe), audit log. First admin is created via a one-time setup
+  gated by the legacy upload password; legacy login can then be disabled with
+  `LEGACY_LOGIN=off`.
+- Version history: same-link updates with versioned blobs and an atomic meta
+  pointer switch, rollback, 10-version retention, optimistic-lock `rev` (409 on
+  conflict), lazy migration of pre-1.2 projects, icons versioned/inherited.
+- Admin dashboard: project list/search, storage usage estimate vs the 1 GB KV
+  free quota, per-user usage, account management, version timeline, recent
+  activity. Mobile-first UI (bottom tabs + FAB, dark blue-grey theme).
+- Security fixes: upload page `innerHTML` XSS removed (all `textContent`), CSP
+  now uses a per-request nonce (no `unsafe-inline`).
+- 92 local tests (was 35).
+
 ## 1.1.0
 
 - Optional custom home-screen icon: browser-side normalization to 180×180 + 512×512 PNG, server-side PNG validation, stored in KV, deleted with the app.
