@@ -809,6 +809,9 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 .notice-card{position:relative;text-align:left}
 .notice-close{position:absolute;top:12px;right:12px;border-radius:50%;width:36px;height:36px;padding:0}
 .notice-body{white-space:pre-wrap;line-height:1.7}
+.toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;transition:all .3s;z-index:80;background:rgba(20,26,42,.85);backdrop-filter:blur(18px) saturate(180%);-webkit-backdrop-filter:blur(18px) saturate(180%);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:10px 18px;font-size:14px;max-width:88vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.toast.show{transform:translate(-50%,0);opacity:1}
+@media (prefers-reduced-motion:reduce){.toast{transition:none}}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -1761,11 +1764,18 @@ function renderMaintenance() {
 }
 
 
+function showToast(text) {
+  const t = el("div", "toast", text);
+  document.body.append(t);
+  requestAnimationFrame(() => t.classList.add("show"));
+  setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 2600);
+}
 function showNotice(notice) {
   const overlay = el("div", "qr-overlay");
   const card = el("div", "card glass qr-card notice-card");
   const close = btn("\u2715", "small notice-close", async () => {
     overlay.remove();
+    if (notice.version !== "preview") showToast("\u{1F4E2} \u5DF2\u8B80\u901A\u77E5\uFF1A" + notice.title);
     try { await apiJson("/api/notice/seen", "POST", { version: notice.version }); } catch {}
   });
   card.append(close, el("h2", "", "\u{1F4E2} " + notice.title),
