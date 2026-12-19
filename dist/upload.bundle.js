@@ -1,4 +1,5 @@
 // workers/shared.js
+var VERSION = "2.3.1";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
@@ -677,7 +678,7 @@ async function storageStats(env) {
 
 // workers/ui.js
 function renderPage(nonce, config) {
-  return PAGE.replaceAll("__NONCE__", nonce).replace("__CONFIG__", JSON.stringify(config).replaceAll("<", "\\u003c"));
+  return PAGE.replaceAll("__VERSION__", VERSION).replaceAll("__NONCE__", nonce).replace("__CONFIG__", JSON.stringify(config).replaceAll("<", "\\u003c"));
 }
 var PAGE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
@@ -811,7 +812,7 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-<header><h1>HTML-to-App</h1><span class="badge">v2.3.0</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
+<header><h1>HTML-to-App</h1><span class="badge">v__VERSION__</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
 <main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
@@ -2383,7 +2384,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.3.1", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: VERSION, time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -2977,7 +2978,7 @@ var upload_default = {
           }
           const payload = JSON.stringify({
             exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
-            version: "2.3.1",
+            version: VERSION,
             keyCount: Object.keys(entries).length,
             complete: true,
             passwordHashesExcluded: true,

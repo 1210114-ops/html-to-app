@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v2.3.0).
+// Local test harness: mock KV, exercise both workers end to end (v2.3.1).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -557,12 +557,12 @@ check("11MB upload rejected 413", (await uploadFile(aliceCookie3,
   new File([tooBig], "big.html", { type: "text/html" }))).status === 413);
 
 // --- 2.3.0: debug-fix regressions ---
-check("healthz version 2.3.0", (await (await upload.fetch(
-  new Request("https://u/healthz"), env)).json()).version === "2.3.0");
+check("healthz version 2.3.1", (await (await upload.fetch(
+  new Request("https://u/healthz"), env)).json()).version === "2.3.1");
 check("UI fix markers", pageText.includes("pullState.registered")
   && pageText.includes("clearTimeout(timer)") && pageText.includes("AbortController")
   && pageText.includes('html[data-theme="light"] #fab')
-  && pageText.includes("suppressClickUntil") && pageText.includes("v2.3.0"));
+  && pageText.includes("suppressClickUntil") && pageText.includes("v2.3.1"));
 
 // token default-deny + no admin inheritance
 const roTok = await (await post("/api/admin/tokens",

@@ -1,7 +1,8 @@
+import { VERSION } from "./shared.js";
 // Admin + upload SPA. All DOM built with textContent/createElement (no innerHTML).
 // Served with a per-request CSP nonce; no unsafe-inline.
 export function renderPage(nonce, config) {
-  return PAGE.replaceAll("__NONCE__", nonce)
+  return PAGE.replaceAll("__VERSION__", VERSION).replaceAll("__NONCE__", nonce)
     .replace("__CONFIG__", JSON.stringify(config).replaceAll("<", "\\u003c"));
 }
 
@@ -137,7 +138,7 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-<header><h1>HTML-to-App</h1><span class="badge">v2.3.0</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
+<header><h1>HTML-to-App</h1><span class="badge">v__VERSION__</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
 <main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
