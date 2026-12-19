@@ -8,6 +8,8 @@
 // Sessions/rate-limit keys are never restored. Remember: account logins need
 // the original PASSWORD_PEPPER Worker secret, which is NOT in the backup.
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { decryptBackup } from "./backup-crypto.mjs";
 
 const [file, ...args] = process.argv.slice(2);
@@ -16,10 +18,18 @@ const apply = args.includes("--apply");
 const argVal = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null; };
 
 let text = readFileSync(file, "utf8");
+// Manifest with parts: reassemble the envelope from sibling part files.
+try {
+  const man = JSON.parse(text);
+  if (Array.isArray(man.parts) && man.parts.length)
+    text = man.parts.map((part) => readFileSync(join(dirname(file), part), "utf8")).join("");
+} catch {}
 if (text.includes("hta-backup-encrypted-v1")) {
   const pass = process.env.HTA_BACKUP_PASSPHRASE;
   if (!pass) { console.error("set HTA_BACKUP_PASSPHRASE"); process.exit(1); }
-  text = new TextDecoder().decode(await decryptBackup(text, pass));
+  let bytes = await decryptBackup(text, pass);
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = gunzipSync(bytes);
+  text = new TextDecoder().decode(bytes);
 }
 const backup = JSON.parse(text);
 const entries = Object.entries(backup.entries || {});
