@@ -4,7 +4,9 @@ import apps from "../workers/apps.js";
 
 const store = new Map();
 const KV = {
-  async get(k) { return store.has(k) ? store.get(k) : null; },
+  async get(k, type) { if (!store.has(k)) return null; const v = store.get(k);
+    if (type === "arrayBuffer") return v instanceof Uint8Array ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : v;
+    return v; },
   async put(k, v) { store.set(k, v); },
   async delete(k) { store.delete(k); },
 };
@@ -87,6 +89,39 @@ check("unknown id 404", (await apps.fetch(new Request("https://a/a/AAAAAAAAAAAAA
 const del = await upload.fetch(new Request(`https://u/a/${id}`, { method: "DELETE", headers: { cookie } }), env);
 check("delete ok", del.status === 200);
 check("deleted app 410", (await apps.fetch(new Request(`https://a/a/${id}`), env)).status === 410);
+
+// custom icon upload
+function fakePng(size) {
+  const b = new Uint8Array(33);
+  b.set([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,13], 0);
+  b.set([73,72,68,82], 12); // IHDR
+  const dv = new DataView(b.buffer); dv.setUint32(16, size); dv.setUint32(20, size);
+  return b;
+}
+async function uploadWithIcon(icon180, icon512) {
+  const f = new FormData();
+  f.append("file", new File(["<html><head><title>IconApp</title><link rel=\"apple-touch-icon\" href=\"/old.png\"></head><body>x</body></html>"], "i.html"));
+  if (icon180) f.append("icon180", new File([icon180], "icon.png", { type: "image/png" }));
+  if (icon512) f.append("icon512", new File([icon512], "icon-512.png", { type: "image/png" }));
+  return upload.fetch(new Request("https://u/upload", { method: "POST", body: f, headers: { cookie } }), env);
+}
+const iconUp = await uploadWithIcon(fakePng(180), fakePng(512));
+const iconJson = await iconUp.json();
+check("icon upload ok", iconUp.status === 200 && iconJson.icon === true);
+const servedIcon = await apps.fetch(new Request(`https://a/a/${iconJson.id}/icon.png`), env);
+check("custom icon served", servedIcon.status === 200 && servedIcon.headers.get("content-type") === "image/png"
+  && new Uint8Array(await servedIcon.arrayBuffer()).length === 33);
+check("icon-512 served", (await apps.fetch(new Request(`https://a/a/${iconJson.id}/icon-512.png`), env)).status === 200);
+const iconManifest = await (await apps.fetch(new Request(`https://a/a/${iconJson.id}/manifest.json`), env)).json();
+check("manifest has 512 icon", iconManifest.icons.some(i => i.sizes === "512x512"));
+const iconPage = await (await apps.fetch(new Request(`https://a/a/${iconJson.id}`), env)).text();
+check("old apple-touch-icon stripped", !iconPage.includes("/old.png") && iconPage.includes(`/a/${iconJson.id}/icon.png`));
+check("non-png icon rejected", (await uploadWithIcon(new Uint8Array([1,2,3,4]), fakePng(512))).status === 400);
+check("wrong-size icon rejected", (await uploadWithIcon(fakePng(100), fakePng(512))).status === 400);
+check("oversize icon rejected", (await uploadWithIcon(new Uint8Array(600*1024), fakePng(512))).status === 413);
+check("partial icon rejected", (await uploadWithIcon(fakePng(180), null)).status === 400);
+await upload.fetch(new Request(`https://u/a/${iconJson.id}`, { method: "DELETE", headers: { cookie } }), env);
+check("deleted icon 410", (await apps.fetch(new Request(`https://a/a/${iconJson.id}/icon.png`), env)).status === 410);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
