@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1 — 2026-12-19
+
+- Per-project "Download HTML" button in the project list (detail page already
+  had one); filename uses the sanitized project title; owner/admin checks and
+  audit logging apply.
+- Tests: 136 passing.
+
 ## 1.5.0 — 2026-12-19
 
 - Full-system backup: admin overview card with last-backup status and a

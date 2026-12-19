@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.5.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.5.1).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -421,6 +421,15 @@ check("system export whitelist excludes session/ratelimit/audit",
   sysKeys.length > 0 && !sysKeys.some((k) => k.startsWith("session:") || k.startsWith("ratelimit:") || k.startsWith("audit:"))
   && sysKeys.some((k) => k.startsWith("meta:")) && sysKeys.some((k) => k.startsWith("user:")));
 check("system backup card in page", pageText.includes("全系統備份"));
+
+
+// --- per-project HTML download ---
+const dlRes = await get(`/api/projects/${pid}/download`, aliceCookie3);
+check("download own project HTML", dlRes.status === 200
+  && (dlRes.headers.get("content-disposition") || "").includes("filename*=UTF-8''")
+  && (await dlRes.text()).includes("<html>"));
+check("download IDOR blocked", [401, 403].includes((await get(`/api/projects/${pid}/download`, carolCookie2)).status));
+check("download button in project list UI", pageText.includes("下載 HTML"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

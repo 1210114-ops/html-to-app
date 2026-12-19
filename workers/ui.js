@@ -233,7 +233,8 @@ function projectCard(p) {
   const open = btn("開啟", "small", () => window.open(p.url, "_blank"));
   const copy = btn("複製連結", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "已複製"; });
   const detail = btn("版本", "small", () => renderDetail(p));
-  actions.append(open, copy, detail);
+  const dl = btn("下載 HTML", "small", () => { location.href = "/api/projects/" + p.id + "/download"; });
+  actions.append(open, copy, dl, detail);
   card.append(img, grow, actions);
   return card;
 }

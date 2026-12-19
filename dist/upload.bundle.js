@@ -750,7 +750,8 @@ function projectCard(p) {
   const open = btn("\u958B\u555F", "small", () => window.open(p.url, "_blank"));
   const copy = btn("\u8907\u88FD\u9023\u7D50", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "\u5DF2\u8907\u88FD"; });
   const detail = btn("\u7248\u672C", "small", () => renderDetail(p));
-  actions.append(open, copy, detail);
+  const dl = btn("\u4E0B\u8F09 HTML", "small", () => { location.href = "/api/projects/" + p.id + "/download"; });
+  actions.append(open, copy, dl, detail);
   card.append(img, grow, actions);
   return card;
 }
@@ -1526,7 +1527,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.5.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.5.1", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -1680,9 +1681,11 @@ var upload_default = {
             meta.versions ? `html:${id}:v${m.currentVersion}` : `html:${id}`
           );
           if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528", 503, rid);
+          await audit(env, auth.principal.username, "project.download", { id });
+          const safeName = (m.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 80) || id;
           return new Response(html, { headers: {
             "content-type": "text/html; charset=utf-8",
-            "content-disposition": `attachment; filename="${id}.html"`,
+            "content-disposition": `attachment; filename="${id}.html"; filename*=UTF-8''${encodeURIComponent(safeName)}.html`,
             "cache-control": "no-store",
             "x-content-type-options": "nosniff"
           } });

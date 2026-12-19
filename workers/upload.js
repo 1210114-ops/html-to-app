@@ -122,7 +122,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.5.0", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.5.1", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -261,9 +261,11 @@ export default {
           const html = await env.APPS_KV.get(
             meta.versions ? `html:${id}:v${m.currentVersion}` : `html:${id}`);
           if (!html) return err("STORE", "內容暫時不可用", 503, rid);
+          await audit(env, auth.principal.username, "project.download", { id });
+          const safeName = (m.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 80) || id;
           return new Response(html, { headers: {
             "content-type": "text/html; charset=utf-8",
-            "content-disposition": `attachment; filename="${id}.html"`,
+            "content-disposition": `attachment; filename="${id}.html"; filename*=UTF-8''${encodeURIComponent(safeName)}.html`,
             "cache-control": "no-store", "x-content-type-options": "nosniff",
           } });
         }
