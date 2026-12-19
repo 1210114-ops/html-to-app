@@ -412,12 +412,63 @@ async function renderProjects() {
   if (soon.length) notices.push(el("div", "banner",
     "⏰ " + soon.length + " 個專案將在 7 天內到期：" + soon.map((p) => p.title).join("、")));
   const pullHint = el("p", "muted pull-hint", "↓ 下拉重新整理");
-  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), ...notices, pullHint, search, chipRow, sortSel, clearBtn, resultInfo, list);
+
+  const batchBar = el("div", "card row");
+  window.updateBatchBar = () => {
+    batchBar.replaceChildren(
+      btn(batchMode ? "結束多選" : "☑️ 批次操作", "small", () => {
+        batchMode = !batchMode; if (!batchMode) batchSel.clear(); renderProjects();
+      }),
+      ...(batchMode ? [
+        el("span", "muted", "已選 " + batchSel.size + " 個"),
+        btn("批次備份", "small", async () => {
+          let ok = 0;
+          for (const id of batchSel) {
+            try { await apiJson("/api/backups", "POST", { projectId: id }); ok++; } catch {}
+          }
+          showToast("💾 已備份 " + ok + " 個專案");
+        }),
+        btn("批次加標籤", "small", async () => {
+          const tag = prompt("輸入要加上的標籤");
+          if (!tag) return;
+          let ok = 0;
+          for (const id of batchSel) {
+            const proj = projects.find((x) => x.id === id);
+            if (!proj) continue;
+            try {
+              await apiJson("/api/projects/" + id, "PATCH", {
+                tags: [...new Set([...(proj.tags || []), tag.trim()])], expectedRev: proj.rev });
+              ok++;
+            } catch {}
+          }
+          showToast("🏷️ 已為 " + ok + " 個專案加標籤"); renderProjects();
+        }),
+        btn("批次刪除", "small danger", async () => {
+          if (!batchSel.size || !confirm("確定刪除已選 " + batchSel.size + " 個專案？連結將失效。")) return;
+          let ok = 0;
+          for (const id of [...batchSel]) {
+            try { await api("/api/projects/" + id, { method: "DELETE" }); ok++; } catch {}
+          }
+          batchSel.clear(); batchMode = false;
+          showToast("🗑️ 已刪除 " + ok + " 個專案"); renderProjects();
+        }),
+      ] : []));
+  };
+  updateBatchBar();
+  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), ...notices, pullHint, batchBar, search, chipRow, sortSel, clearBtn, resultInfo, list);
   attachPullRefresh(pullHint, () => renderProjects());
   draw();
 }
+const batchSel = new Set();
+let batchMode = false;
 function projectCard(p) {
   const card = el("div", "card proj");
+  if (batchMode) {
+    const cb = el("input"); cb.type = "checkbox"; cb.checked = batchSel.has(p.id);
+    cb.style.width = "26px"; cb.style.height = "26px";
+    cb.onchange = () => { cb.checked ? batchSel.add(p.id) : batchSel.delete(p.id); updateBatchBar(); };
+    card.append(cb);
+  }
   const img = el("img", "proj-icon"); img.src = p.iconUrl; img.alt = "";
   img.title = "開啟專案";
   img.onclick = () => window.open(p.url, "_blank");
@@ -508,16 +559,20 @@ async function renderDetail(p) {
   const retInput = el("input"); retInput.type = "number";
   retInput.min = "1"; retInput.max = me.role === "admin" ? "100" : "10";
   retInput.value = proj.retention || 3;
+  const slugInput = el("input"); slugInput.value = proj.slug || "";
+  slugInput.placeholder = "自訂短連結（3–32 字小寫英數/連字號，留空取消）";
   settings.append(
     el("label", "", "連結到期時間（留空 = 永不到期；到期後內容回 410）"), expInput,
     el("label", "", "標籤"), tagInput,
     el("label", "", "保留版本數（一般帳號 1–10，管理員 1–100；釘選計入額度）"), retInput,
+    el("label", "", "自訂短連結（好記但可被猜測，勿放敏感內容；隨機連結仍可用）"), slugInput,
     btn("儲存設定", "primary", async () => {
       try {
         await apiJson("/api/projects/" + proj.id, "PATCH", {
           expiresAt: expInput.value ? new Date(expInput.value).toISOString() : null,
           tags: tagInput.value.split(",").map((t) => t.trim()).filter(Boolean),
           retention: Number(retInput.value), expectedRev: proj.rev,
+          slug: slugInput.value.trim() || null,
         });
         renderDetail(proj);
       } catch (e) { errBox.textContent = e.message; }

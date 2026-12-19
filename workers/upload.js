@@ -466,6 +466,19 @@ export default {
               return err("VALIDATE", `保留版本數須為 1–${cap}`, 400, rid);
             m.retention = r;
           }
+          if (body.slug !== undefined) {
+            const slug = body.slug === null ? null : String(body.slug).trim().toLowerCase();
+            const RESERVED = new Set(["admin","api","login","logout","upload","healthz","probe","a","assets","static","manifest","icon","favicon","robots","sitemap"]);
+            if (slug !== null && (!/^[a-z0-9][a-z0-9-]{2,31}$/.test(slug) || RESERVED.has(slug)))
+              return err("VALIDATE", "短連結須為 3–32 字小寫英數/連字號，且不可用保留字", 400, rid);
+            if (slug && slug !== m.slug) {
+              const taken = await env.APPS_KV.get(`slug:${slug}`);
+              if (taken && taken !== id) return err("CONFLICT", "此短連結已被使用", 409, rid);
+            }
+            if (m.slug && m.slug !== slug) await env.APPS_KV.delete(`slug:${m.slug}`);
+            if (slug) await env.APPS_KV.put(`slug:${slug}`, id);
+            m.slug = slug;
+          }
           m.rev = (m.rev || 1) + 1;
           m.updatedAt = new Date().toISOString();
           await saveMeta(env, m);

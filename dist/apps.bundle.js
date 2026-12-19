@@ -221,9 +221,14 @@ var apps_default = {
           icons: [{ src: "/probe/icon.png", sizes: "180x180", type: "image/png" }]
         });
       if (url.pathname === "/probe/icon.png") return iconResponse();
-      const m = url.pathname.match(/^\/a\/([A-Za-z0-9_-]{16,})(\/manifest\.json|\/icon\.png|\/icon-512\.png)?$/);
+      const m = url.pathname.match(/^\/a\/([A-Za-z0-9_-]{3,})(\/manifest\.json|\/icon\.png|\/icon-512\.png)?$/);
       if (!m) return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
-      const [, id, sub] = m;
+      let [, id, sub] = m;
+      if (id.length < 16) {
+        const target = await env.APPS_KV.get(`slug:${id.toLowerCase()}`);
+        if (!target) return err("VALIDATE", "\u9023\u7D50\u4E0D\u5B58\u5728", 404, rid);
+        id = target;
+      }
       const metaRaw = await env.APPS_KV.get(`meta:${id}`);
       if (!metaRaw) return err("VALIDATE", "\u9023\u7D50\u4E0D\u5B58\u5728", 404, rid);
       let meta;

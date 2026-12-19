@@ -384,6 +384,8 @@ function publicMeta(meta, appsOrigin2) {
     expired: !!(m.expiresAt && Date.now() > Date.parse(m.expiresAt)),
     tags: m.tags || [],
     pinned: !!m.pinned,
+    slug: m.slug || null,
+    shortUrl: m.slug ? `${appsOrigin2}/a/${m.slug}` : null,
     retention: m.retention || MAX_VERSIONS,
     pinnedVersions: m.pinnedVersions || [],
     createdAt: m.createdAt,
@@ -1101,12 +1103,63 @@ async function renderProjects() {
   if (soon.length) notices.push(el("div", "banner",
     "\u23F0 " + soon.length + " \u500B\u5C08\u6848\u5C07\u5728 7 \u5929\u5167\u5230\u671F\uFF1A" + soon.map((p) => p.title).join("\u3001")));
   const pullHint = el("p", "muted pull-hint", "\u2193 \u4E0B\u62C9\u91CD\u65B0\u6574\u7406");
-  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), ...notices, pullHint, search, chipRow, sortSel, clearBtn, resultInfo, list);
+
+  const batchBar = el("div", "card row");
+  window.updateBatchBar = () => {
+    batchBar.replaceChildren(
+      btn(batchMode ? "\u7D50\u675F\u591A\u9078" : "\u2611\uFE0F \u6279\u6B21\u64CD\u4F5C", "small", () => {
+        batchMode = !batchMode; if (!batchMode) batchSel.clear(); renderProjects();
+      }),
+      ...(batchMode ? [
+        el("span", "muted", "\u5DF2\u9078 " + batchSel.size + " \u500B"),
+        btn("\u6279\u6B21\u5099\u4EFD", "small", async () => {
+          let ok = 0;
+          for (const id of batchSel) {
+            try { await apiJson("/api/backups", "POST", { projectId: id }); ok++; } catch {}
+          }
+          showToast("\u{1F4BE} \u5DF2\u5099\u4EFD " + ok + " \u500B\u5C08\u6848");
+        }),
+        btn("\u6279\u6B21\u52A0\u6A19\u7C64", "small", async () => {
+          const tag = prompt("\u8F38\u5165\u8981\u52A0\u4E0A\u7684\u6A19\u7C64");
+          if (!tag) return;
+          let ok = 0;
+          for (const id of batchSel) {
+            const proj = projects.find((x) => x.id === id);
+            if (!proj) continue;
+            try {
+              await apiJson("/api/projects/" + id, "PATCH", {
+                tags: [...new Set([...(proj.tags || []), tag.trim()])], expectedRev: proj.rev });
+              ok++;
+            } catch {}
+          }
+          showToast("\u{1F3F7}\uFE0F \u5DF2\u70BA " + ok + " \u500B\u5C08\u6848\u52A0\u6A19\u7C64"); renderProjects();
+        }),
+        btn("\u6279\u6B21\u522A\u9664", "small danger", async () => {
+          if (!batchSel.size || !confirm("\u78BA\u5B9A\u522A\u9664\u5DF2\u9078 " + batchSel.size + " \u500B\u5C08\u6848\uFF1F\u9023\u7D50\u5C07\u5931\u6548\u3002")) return;
+          let ok = 0;
+          for (const id of [...batchSel]) {
+            try { await api("/api/projects/" + id, { method: "DELETE" }); ok++; } catch {}
+          }
+          batchSel.clear(); batchMode = false;
+          showToast("\u{1F5D1}\uFE0F \u5DF2\u522A\u9664 " + ok + " \u500B\u5C08\u6848"); renderProjects();
+        }),
+      ] : []));
+  };
+  updateBatchBar();
+  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), ...notices, pullHint, batchBar, search, chipRow, sortSel, clearBtn, resultInfo, list);
   attachPullRefresh(pullHint, () => renderProjects());
   draw();
 }
+const batchSel = new Set();
+let batchMode = false;
 function projectCard(p) {
   const card = el("div", "card proj");
+  if (batchMode) {
+    const cb = el("input"); cb.type = "checkbox"; cb.checked = batchSel.has(p.id);
+    cb.style.width = "26px"; cb.style.height = "26px";
+    cb.onchange = () => { cb.checked ? batchSel.add(p.id) : batchSel.delete(p.id); updateBatchBar(); };
+    card.append(cb);
+  }
   const img = el("img", "proj-icon"); img.src = p.iconUrl; img.alt = "";
   img.title = "\u958B\u555F\u5C08\u6848";
   img.onclick = () => window.open(p.url, "_blank");
@@ -1197,16 +1250,20 @@ async function renderDetail(p) {
   const retInput = el("input"); retInput.type = "number";
   retInput.min = "1"; retInput.max = me.role === "admin" ? "100" : "10";
   retInput.value = proj.retention || 3;
+  const slugInput = el("input"); slugInput.value = proj.slug || "";
+  slugInput.placeholder = "\u81EA\u8A02\u77ED\u9023\u7D50\uFF083\u201332 \u5B57\u5C0F\u5BEB\u82F1\u6578/\u9023\u5B57\u865F\uFF0C\u7559\u7A7A\u53D6\u6D88\uFF09";
   settings.append(
     el("label", "", "\u9023\u7D50\u5230\u671F\u6642\u9593\uFF08\u7559\u7A7A = \u6C38\u4E0D\u5230\u671F\uFF1B\u5230\u671F\u5F8C\u5167\u5BB9\u56DE 410\uFF09"), expInput,
     el("label", "", "\u6A19\u7C64"), tagInput,
     el("label", "", "\u4FDD\u7559\u7248\u672C\u6578\uFF08\u4E00\u822C\u5E33\u865F 1\u201310\uFF0C\u7BA1\u7406\u54E1 1\u2013100\uFF1B\u91D8\u9078\u8A08\u5165\u984D\u5EA6\uFF09"), retInput,
+    el("label", "", "\u81EA\u8A02\u77ED\u9023\u7D50\uFF08\u597D\u8A18\u4F46\u53EF\u88AB\u731C\u6E2C\uFF0C\u52FF\u653E\u654F\u611F\u5167\u5BB9\uFF1B\u96A8\u6A5F\u9023\u7D50\u4ECD\u53EF\u7528\uFF09"), slugInput,
     btn("\u5132\u5B58\u8A2D\u5B9A", "primary", async () => {
       try {
         await apiJson("/api/projects/" + proj.id, "PATCH", {
           expiresAt: expInput.value ? new Date(expInput.value).toISOString() : null,
           tags: tagInput.value.split(",").map((t) => t.trim()).filter(Boolean),
           retention: Number(retInput.value), expectedRev: proj.rev,
+          slug: slugInput.value.trim() || null,
         });
         renderDetail(proj);
       } catch (e) { errBox.textContent = e.message; }
@@ -2897,6 +2954,19 @@ var upload_default = {
             if (!Number.isInteger(r) || r < 1 || r > cap)
               return err("VALIDATE", `\u4FDD\u7559\u7248\u672C\u6578\u9808\u70BA 1\u2013${cap}`, 400, rid);
             m.retention = r;
+          }
+          if (body.slug !== void 0) {
+            const slug = body.slug === null ? null : String(body.slug).trim().toLowerCase();
+            const RESERVED = /* @__PURE__ */ new Set(["admin", "api", "login", "logout", "upload", "healthz", "probe", "a", "assets", "static", "manifest", "icon", "favicon", "robots", "sitemap"]);
+            if (slug !== null && (!/^[a-z0-9][a-z0-9-]{2,31}$/.test(slug) || RESERVED.has(slug)))
+              return err("VALIDATE", "\u77ED\u9023\u7D50\u9808\u70BA 3\u201332 \u5B57\u5C0F\u5BEB\u82F1\u6578/\u9023\u5B57\u865F\uFF0C\u4E14\u4E0D\u53EF\u7528\u4FDD\u7559\u5B57", 400, rid);
+            if (slug && slug !== m.slug) {
+              const taken = await env.APPS_KV.get(`slug:${slug}`);
+              if (taken && taken !== id) return err("CONFLICT", "\u6B64\u77ED\u9023\u7D50\u5DF2\u88AB\u4F7F\u7528", 409, rid);
+            }
+            if (m.slug && m.slug !== slug) await env.APPS_KV.delete(`slug:${m.slug}`);
+            if (slug) await env.APPS_KV.put(`slug:${slug}`, id);
+            m.slug = slug;
           }
           m.rev = (m.rev || 1) + 1;
           m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
