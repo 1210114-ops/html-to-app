@@ -113,27 +113,31 @@ async function handleUpload(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
   if (auth.response) return auth.response;
   const p = auth.principal;
+  const fail = async (code, msg, status) => {
+    await audit(env, p.username, "project.upload.fail", { code, message: msg, status });
+    return err(code, msg, status, rid);
+  };
   const form = await req.formData().catch(() => null);
   const file = form && form.get("file");
-  if (!file || typeof file === "string") return err("VALIDATE", "缺少檔案", 400, rid);
-  if (!/\.html?$/i.test(file.name || "")) return err("VALIDATE", "只接受 .html / .htm 檔案", 400, rid);
-  if (file.size === 0) return err("VALIDATE", "空檔案", 400, rid);
-  if (file.size > MAX_BYTES) return err("VALIDATE", `檔案超過 ${MAX_BYTES / 1048576}MB 上限`, 413, rid);
+  if (!file || typeof file === "string") return fail("VALIDATE", "缺少檔案", 400);
+  if (!/\.html?$/i.test(file.name || "")) return fail("VALIDATE", "只接受 .html / .htm 檔案", 400);
+  if (file.size === 0) return fail("VALIDATE", "空檔案", 400);
+  if (file.size > MAX_BYTES) return fail("VALIDATE", `檔案超過 ${MAX_BYTES / 1048576}MB 上限`, 413);
   const html = await file.text();
   if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
-    return err("VALIDATE", "內容不像 HTML 文件", 400, rid);
+    return fail("VALIDATE", "內容不像 HTML 文件", 400);
 
   let icons = null;
   const icon180 = form.get("icon180"), icon512 = form.get("icon512");
   if ((icon180 && typeof icon180 !== "string") || (icon512 && typeof icon512 !== "string")) {
     if (!icon180 || typeof icon180 === "string" || !icon512 || typeof icon512 === "string")
-      return err("ICON_VALIDATE", "圖標不完整，請重新選擇圖片", 400, rid);
+      return fail("ICON_VALIDATE", "圖標不完整，請重新選擇圖片", 400);
     if (icon180.size > MAX_ICON_BYTES || icon512.size > MAX_ICON_BYTES)
-      return err("ICON_TOO_LARGE", "圖標超過 512KB 上限", 413, rid);
+      return fail("ICON_TOO_LARGE", "圖標超過 512KB 上限", 413);
     const icon180Bytes = new Uint8Array(await icon180.arrayBuffer());
     const icon512Bytes = new Uint8Array(await icon512.arrayBuffer());
     if (!validatePngIcon(icon180Bytes, 180) || !validatePngIcon(icon512Bytes, 512))
-      return err("ICON_VALIDATE", "圖標必須是 180x180 與 512x512 PNG", 400, rid);
+      return fail("ICON_VALIDATE", "圖標必須是 180x180 與 512x512 PNG", 400);
     icons = { icon180Bytes, icon512Bytes };
   }
 
@@ -143,8 +147,8 @@ async function handleUpload(req, env, rid) {
   try {
     if (projectId) {
       const existing = await getMeta(env, String(projectId));
-      if (!existing || existing.deleted) return err("VALIDATE", "專案不存在", 404, rid);
-      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "無權更新此專案", 403, rid);
+      if (!existing || existing.deleted) return fail("VALIDATE", "專案不存在", 404);
+      if (!canAccessProject(p, existing)) return fail("FORBIDDEN", "無權更新此專案", 403);
       const meta = await publishVersion(env, p, {
         id: existing.id, existingMeta: existing, html, fileSize: file.size,
         fileName: file.name, title, note, icons,
@@ -165,7 +169,7 @@ async function handleUpload(req, env, rid) {
   } catch (e) {
     if (e.code === "CONFLICT")
       return err("CONFLICT", "專案已被其他操作更新，請重新整理後再試", 409, rid);
-    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
+    if (e.code === "QUOTA") return err("QUOTA", e.message, 413);
     if (e.message === "STORE_VERIFY")
       return err("STORE", "寫入後讀回驗證失敗，請重試", 503, rid);
     throw e;

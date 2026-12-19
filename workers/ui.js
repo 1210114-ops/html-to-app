@@ -610,7 +610,7 @@ async function renderUpload(target) {
         el("p", "muted", "用 Safari 開啟後，分享 → 加入主畫面。" +
           (d.warnings && d.warnings.length ? " 警告：引用本機相對路徑（" + d.warnings.join(", ") + "），單檔無法包含。" : "")));
       projects = [];
-    } catch (e) { errBox.textContent = e.message; }
+    } catch (e) { errBox.textContent = "上傳失敗：" + e.message; showToast("❌ 上傳失敗：" + e.message); }
     go.disabled = false; go.textContent = target ? "上傳新版" : "上傳並產生連結";
   });
   const templates = [

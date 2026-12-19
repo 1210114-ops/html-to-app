@@ -1284,7 +1284,7 @@ async function renderUpload(target) {
         el("p", "muted", "\u7528 Safari \u958B\u555F\u5F8C\uFF0C\u5206\u4EAB \u2192 \u52A0\u5165\u4E3B\u756B\u9762\u3002" +
           (d.warnings && d.warnings.length ? " \u8B66\u544A\uFF1A\u5F15\u7528\u672C\u6A5F\u76F8\u5C0D\u8DEF\u5F91\uFF08" + d.warnings.join(", ") + "\uFF09\uFF0C\u55AE\u6A94\u7121\u6CD5\u5305\u542B\u3002" : "")));
       projects = [];
-    } catch (e) { errBox.textContent = e.message; }
+    } catch (e) { errBox.textContent = "\u4E0A\u50B3\u5931\u6557\uFF1A" + e.message; showToast("\u274C \u4E0A\u50B3\u5931\u6557\uFF1A" + e.message); }
     go.disabled = false; go.textContent = target ? "\u4E0A\u50B3\u65B0\u7248" : "\u4E0A\u50B3\u4E26\u7522\u751F\u9023\u7D50";
   });
   const templates = [
@@ -2297,26 +2297,30 @@ async function handleUpload(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
   if (auth.response) return auth.response;
   const p = auth.principal;
+  const fail = async (code, msg, status) => {
+    await audit(env, p.username, "project.upload.fail", { code, message: msg, status });
+    return err(code, msg, status, rid);
+  };
   const form = await req.formData().catch(() => null);
   const file = form && form.get("file");
-  if (!file || typeof file === "string") return err("VALIDATE", "\u7F3A\u5C11\u6A94\u6848", 400, rid);
-  if (!/\.html?$/i.test(file.name || "")) return err("VALIDATE", "\u53EA\u63A5\u53D7 .html / .htm \u6A94\u6848", 400, rid);
-  if (file.size === 0) return err("VALIDATE", "\u7A7A\u6A94\u6848", 400, rid);
-  if (file.size > MAX_BYTES) return err("VALIDATE", `\u6A94\u6848\u8D85\u904E ${MAX_BYTES / 1048576}MB \u4E0A\u9650`, 413, rid);
+  if (!file || typeof file === "string") return fail("VALIDATE", "\u7F3A\u5C11\u6A94\u6848", 400);
+  if (!/\.html?$/i.test(file.name || "")) return fail("VALIDATE", "\u53EA\u63A5\u53D7 .html / .htm \u6A94\u6848", 400);
+  if (file.size === 0) return fail("VALIDATE", "\u7A7A\u6A94\u6848", 400);
+  if (file.size > MAX_BYTES) return fail("VALIDATE", `\u6A94\u6848\u8D85\u904E ${MAX_BYTES / 1048576}MB \u4E0A\u9650`, 413);
   const html = await file.text();
   if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
-    return err("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML \u6587\u4EF6", 400, rid);
+    return fail("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML \u6587\u4EF6", 400);
   let icons = null;
   const icon180 = form.get("icon180"), icon512 = form.get("icon512");
   if (icon180 && typeof icon180 !== "string" || icon512 && typeof icon512 !== "string") {
     if (!icon180 || typeof icon180 === "string" || !icon512 || typeof icon512 === "string")
-      return err("ICON_VALIDATE", "\u5716\u6A19\u4E0D\u5B8C\u6574\uFF0C\u8ACB\u91CD\u65B0\u9078\u64C7\u5716\u7247", 400, rid);
+      return fail("ICON_VALIDATE", "\u5716\u6A19\u4E0D\u5B8C\u6574\uFF0C\u8ACB\u91CD\u65B0\u9078\u64C7\u5716\u7247", 400);
     if (icon180.size > MAX_ICON_BYTES || icon512.size > MAX_ICON_BYTES)
-      return err("ICON_TOO_LARGE", "\u5716\u6A19\u8D85\u904E 512KB \u4E0A\u9650", 413, rid);
+      return fail("ICON_TOO_LARGE", "\u5716\u6A19\u8D85\u904E 512KB \u4E0A\u9650", 413);
     const icon180Bytes = new Uint8Array(await icon180.arrayBuffer());
     const icon512Bytes = new Uint8Array(await icon512.arrayBuffer());
     if (!validatePngIcon(icon180Bytes, 180) || !validatePngIcon(icon512Bytes, 512))
-      return err("ICON_VALIDATE", "\u5716\u6A19\u5FC5\u9808\u662F 180x180 \u8207 512x512 PNG", 400, rid);
+      return fail("ICON_VALIDATE", "\u5716\u6A19\u5FC5\u9808\u662F 180x180 \u8207 512x512 PNG", 400);
     icons = { icon180Bytes, icon512Bytes };
   }
   const projectId = form.get("projectId");
@@ -2325,8 +2329,8 @@ async function handleUpload(req, env, rid) {
   try {
     if (projectId) {
       const existing = await getMeta(env, String(projectId));
-      if (!existing || existing.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
-      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "\u7121\u6B0A\u66F4\u65B0\u6B64\u5C08\u6848", 403, rid);
+      if (!existing || existing.deleted) return fail("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404);
+      if (!canAccessProject(p, existing)) return fail("FORBIDDEN", "\u7121\u6B0A\u66F4\u65B0\u6B64\u5C08\u6848", 403);
       const meta2 = await publishVersion(env, p, {
         id: existing.id,
         existingMeta: existing,
@@ -2373,7 +2377,7 @@ async function handleUpload(req, env, rid) {
   } catch (e) {
     if (e.code === "CONFLICT")
       return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66", 409, rid);
-    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
+    if (e.code === "QUOTA") return err("QUOTA", e.message, 413);
     if (e.message === "STORE_VERIFY")
       return err("STORE", "\u5BEB\u5165\u5F8C\u8B80\u56DE\u9A57\u8B49\u5931\u6557\uFF0C\u8ACB\u91CD\u8A66", 503, rid);
     throw e;
