@@ -10,8 +10,7 @@ import {
   listUsernames, saveUser, removeUser, publicUser, audit, createSession,
   destroySession, clearCookies, constantTimeEqual,
   requireAuth, canAccessProject, rateLimitState, recordLoginFailure,
-  clearLoginFailures, csrfOk,
-} from "./auth.js";
+  clearLoginFailures, csrfOk, clearPrincipalCache } from "./auth.js";
 import {
   getMeta, saveMeta, ensureMigrated, normalizeMeta, publicMeta, publicVersions, blobKeyFor,
   publishVersion, rollbackVersion, deleteProject, listProjects, storageStats,
@@ -24,15 +23,19 @@ import { getMaintenance, clearMaintenanceCache, maintenanceActive,
 
 const appsOrigin = (env) => env.APPS_ORIGIN || "";
 
-function pageResponse(env) {
+function pageResponse(env, req) {
   const nonce = [...crypto.getRandomValues(new Uint8Array(16))]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
   let imgSrc = "'self' data: blob:";
   try { imgSrc += " " + new URL(appsOrigin(env)).origin; } catch {}
+  const etag = `"page-${VERSION}"`;
+  if (req && req.headers.get("if-none-match") === etag)
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
   return new Response(renderPage(nonce, { appsOrigin: appsOrigin(env) }), {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
+      "cache-control": "no-cache",
+      etag,
       "content-security-policy":
         `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; ` +
         `img-src ${imgSrc}; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
@@ -250,7 +253,7 @@ export default {
       if (path === "/healthz")
         return json({ ok: true, service: "upload", version: VERSION, time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
-        return pageResponse(env);
+        return pageResponse(env, req);
 
       if (path === "/api/bootstrap-status" && req.method === "GET") {
         const names = await listUsernames(env);
@@ -371,7 +374,7 @@ export default {
       if (path === "/api/logout" && req.method === "POST") {
         const auth = await requireAuth(req, env, rid, { mutation: true });
         if (auth.response) return auth.response;
-        await destroySession(req, env);
+        await destroySession(req, env); clearPrincipalCache();
         const headers = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         for (const c of clearCookies()) headers.append("set-cookie", c);
         return new Response(JSON.stringify({ ok: true }), { headers });
@@ -387,7 +390,7 @@ export default {
           return err("AUTH", "目前密碼錯誤", 401, rid);
         user.pw = await hashPassword(env, next);
         user.mustChangePassword = false;
-        user.sessionVersion = (user.sessionVersion || 1) + 1;
+        user.sessionVersion = (user.sessionVersion || 1) + 1; clearPrincipalCache();
         await saveUser(env, user);
         await audit(env, user.username, "account.change-password", {});
         return json({ ok: true }, 200, { "set-cookie": await createSession(env, user) });
@@ -923,7 +926,7 @@ export default {
           // Only security-relevant changes revoke sessions; quota edits etc.
           // must not log the user out everywhere.
           if (body.password || disabling || demoting)
-            target.sessionVersion = (target.sessionVersion || 1) + 1;
+            target.sessionVersion = (target.sessionVersion || 1) + 1; clearPrincipalCache();
           await saveUser(env, target);
           await audit(env, p.username, "account.update",
             { username: target.username, role: target.role, disabled: target.disabled });

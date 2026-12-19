@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0.2 — 2026-12-19
+
+- Performance: parallel stats reads, blob/icon KV cacheTtl, page ETag 304,
+  lazy audit loading, 10s principal isolate cache with revocation clearing.
+
 ## 2.4.0.1 — 2026-12-19
 
 - Performance: parallel KV reads (project list, storage stats, audit log)

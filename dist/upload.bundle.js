@@ -1,5 +1,5 @@
 // workers/shared.js
-var VERSION = "2.4.0.1";
+var VERSION = "2.4.0.2";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
@@ -217,10 +217,18 @@ async function tokenPrincipal(req, env) {
     token: { id: rec.id, name: rec.name, scopes: rec.scopes || [] }
   };
 }
+var principalCache = /* @__PURE__ */ new Map();
+function clearPrincipalCache() {
+  principalCache.clear();
+}
 async function principal(req, env) {
   const tp = await tokenPrincipal(req, env);
   if (tp) return tp;
   const token = cookieValue(req, SESSION_COOKIE);
+  if (token) {
+    const hit = principalCache.get(token);
+    if (hit && hit.exp > Date.now()) return hit.p;
+  }
   if (token) {
     const raw = await env.APPS_KV.get(`session:${await sha256Hex(token)}`);
     if (raw) {
@@ -232,13 +240,17 @@ async function principal(req, env) {
       }
       if (session.expiresAt > Date.now()) {
         const user = await getUser(env, session.username);
-        if (user && !user.disabled && (user.sessionVersion || 1) === session.sessionVersion)
-          return {
+        if (user && !user.disabled && (user.sessionVersion || 1) === session.sessionVersion) {
+          const p = {
             username: user.username,
             role: user.role,
             legacy: false,
             mustChangePassword: !!user.mustChangePassword
           };
+          if (principalCache.size > 200) principalCache.clear();
+          principalCache.set(token, { p, exp: Date.now() + 1e4 });
+          return p;
+        }
       }
     }
   }
@@ -641,8 +653,8 @@ async function listProjects(env, principal2, appsOrigin2) {
 async function storageStats(env) {
   let projects = 0, versions = 0, htmlBytes = 0, iconBytes = 0;
   const byOwner = {};
-  for (const name of await listAllKeys(env, "meta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const metaNames = await listAllKeys(env, "meta:");
+  for (const raw of await Promise.all(metaNames.map((n) => env.APPS_KV.get(n)))) {
     if (!raw) continue;
     let parsed;
     try {
@@ -664,8 +676,8 @@ async function storageStats(env) {
     byOwner[owner] = (byOwner[owner] || 0) + ownerBytes;
   }
   let totalOpens = 0;
-  for (const name of await listAllKeys(env, "stats:")) {
-    const raw = await env.APPS_KV.get(name);
+  const statsNames = await listAllKeys(env, "stats:");
+  for (const raw of await Promise.all(statsNames.map((n) => env.APPS_KV.get(n)))) {
     if (!raw) continue;
     try {
       totalOpens += JSON.parse(raw).opens || 0;
@@ -673,8 +685,8 @@ async function storageStats(env) {
     }
   }
   let backupBytes = 0;
-  for (const name of await listAllKeys(env, "backupmeta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const bkNames = await listAllKeys(env, "backupmeta:");
+  for (const raw of await Promise.all(bkNames.map((n) => env.APPS_KV.get(n)))) {
     if (!raw) continue;
     try {
       backupBytes += JSON.parse(raw).storedBytes || 0;
@@ -1552,11 +1564,9 @@ async function renderUpload(target) {
 // ---------- \u7E3D\u89BD ----------
 async function renderOverview() {
   app.replaceChildren(skeletonCards());
-  let s, audit;
-  try {
-    s = (await api("/api/admin/stats")).stats;
-    audit = (await api("/api/admin/audit")).events;
-  } catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
+  let s;
+  try { s = (await api("/api/admin/stats")).stats; }
+  catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const pct = Math.min(100, s.totalBytes / s.quotaBytes * 100);
   const card = el("div", "card");
   const gauge = el("div", "gauge"); const fill = el("div"); fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
@@ -1572,14 +1582,21 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   const auditBody = el("div");
   auditBody.hidden = true;
-  auditBody.append(...(audit.length
-    ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " \xB7 " + e.actor + " \xB7 " + e.action
-        + (e.detail ? " \xB7 " + JSON.stringify(e.detail) : "")))
-    : [el("p", "muted", "\u5C1A\u7121\u7D00\u9304")]));
-  const auditToggle = btn("\u6700\u8FD1\u6D3B\u52D5\uFF08" + audit.length + " \u7B46\uFF09\u25B8 \u9EDE\u64CA\u5C55\u958B", "small", () => {
+  let auditLoaded = false;
+  const auditToggle = btn("\u6700\u8FD1\u6D3B\u52D5 \u25B8 \u9EDE\u64CA\u5C55\u958B\uFF08\u5EF6\u9072\u8F09\u5165\uFF09", "small", async () => {
     auditBody.hidden = !auditBody.hidden;
-    auditToggle.textContent = "\u6700\u8FD1\u6D3B\u52D5\uFF08" + audit.length + " \u7B46\uFF09"
-      + (auditBody.hidden ? "\u25B8 \u9EDE\u64CA\u5C55\u958B" : "\u25BE \u9EDE\u64CA\u6536\u5408");
+    auditToggle.textContent = auditBody.hidden ? "\u6700\u8FD1\u6D3B\u52D5 \u25B8 \u9EDE\u64CA\u5C55\u958B" : "\u6700\u8FD1\u6D3B\u52D5 \u25BE \u9EDE\u64CA\u6536\u5408";
+    if (!auditLoaded && !auditBody.hidden) {
+      auditLoaded = true;
+      auditBody.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+      try {
+        const audit = (await api("/api/admin/audit")).events;
+        auditBody.replaceChildren(...(audit.length
+          ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " \xB7 " + e.actor + " \xB7 " + e.action
+              + (e.detail ? " \xB7 " + JSON.stringify(e.detail) : "")))
+          : [el("p", "muted", "\u5C1A\u7121\u7D00\u9304")]));
+      } catch (e) { auditBody.replaceChildren(el("p", "err", e.message)); auditLoaded = false; }
+    }
   });
   const expRow = el("div", "row");
   const expDays = el("select");
@@ -2424,17 +2441,21 @@ function retryAfterSeconds(cfg, now = Date.now()) {
 
 // workers/upload.js
 var appsOrigin = (env) => env.APPS_ORIGIN || "";
-function pageResponse(env) {
+function pageResponse(env, req) {
   const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
   let imgSrc = "'self' data: blob:";
   try {
     imgSrc += " " + new URL(appsOrigin(env)).origin;
   } catch {
   }
+  const etag = `"page-${VERSION}"`;
+  if (req && req.headers.get("if-none-match") === etag)
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
   return new Response(renderPage(nonce, { appsOrigin: appsOrigin(env) }), {
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
+      "cache-control": "no-cache",
+      etag,
       "content-security-policy": `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src ${imgSrc}; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer"
@@ -2733,7 +2754,7 @@ var upload_default = {
       if (path === "/healthz")
         return json({ ok: true, service: "upload", version: VERSION, time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
-        return pageResponse(env);
+        return pageResponse(env, req);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
         const names = await listUsernames(env);
         return json({
@@ -2869,6 +2890,7 @@ var upload_default = {
         const auth = await requireAuth(req, env, rid, { mutation: true });
         if (auth.response) return auth.response;
         await destroySession(req, env);
+        clearPrincipalCache();
         const headers = new Headers({ "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         for (const c of clearCookies()) headers.append("set-cookie", c);
         return new Response(JSON.stringify({ ok: true }), { headers });
@@ -2884,6 +2906,7 @@ var upload_default = {
         user.pw = await hashPassword(env, next);
         user.mustChangePassword = false;
         user.sessionVersion = (user.sessionVersion || 1) + 1;
+        clearPrincipalCache();
         await saveUser(env, user);
         await audit(env, user.username, "account.change-password", {});
         return json({ ok: true }, 200, { "set-cookie": await createSession(env, user) });
@@ -3541,6 +3564,7 @@ var upload_default = {
           }
           if (body.password || disabling || demoting)
             target.sessionVersion = (target.sessionVersion || 1) + 1;
+          clearPrincipalCache();
           await saveUser(env, target);
           await audit(
             env,

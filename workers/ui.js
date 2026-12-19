@@ -857,11 +857,9 @@ async function renderUpload(target) {
 // ---------- 總覽 ----------
 async function renderOverview() {
   app.replaceChildren(skeletonCards());
-  let s, audit;
-  try {
-    s = (await api("/api/admin/stats")).stats;
-    audit = (await api("/api/admin/audit")).events;
-  } catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
+  let s;
+  try { s = (await api("/api/admin/stats")).stats; }
+  catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const pct = Math.min(100, s.totalBytes / s.quotaBytes * 100);
   const card = el("div", "card");
   const gauge = el("div", "gauge"); const fill = el("div"); fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
@@ -877,14 +875,21 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   const auditBody = el("div");
   auditBody.hidden = true;
-  auditBody.append(...(audit.length
-    ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action
-        + (e.detail ? " · " + JSON.stringify(e.detail) : "")))
-    : [el("p", "muted", "尚無紀錄")]));
-  const auditToggle = btn("最近活動（" + audit.length + " 筆）▸ 點擊展開", "small", () => {
+  let auditLoaded = false;
+  const auditToggle = btn("最近活動 ▸ 點擊展開（延遲載入）", "small", async () => {
     auditBody.hidden = !auditBody.hidden;
-    auditToggle.textContent = "最近活動（" + audit.length + " 筆）"
-      + (auditBody.hidden ? "▸ 點擊展開" : "▾ 點擊收合");
+    auditToggle.textContent = auditBody.hidden ? "最近活動 ▸ 點擊展開" : "最近活動 ▾ 點擊收合";
+    if (!auditLoaded && !auditBody.hidden) {
+      auditLoaded = true;
+      auditBody.replaceChildren(el("p", "muted", "載入中…"));
+      try {
+        const audit = (await api("/api/admin/audit")).events;
+        auditBody.replaceChildren(...(audit.length
+          ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action
+              + (e.detail ? " · " + JSON.stringify(e.detail) : "")))
+          : [el("p", "muted", "尚無紀錄")]));
+      } catch (e) { auditBody.replaceChildren(el("p", "err", e.message)); auditLoaded = false; }
+    }
   });
   const expRow = el("div", "row");
   const expDays = el("select");

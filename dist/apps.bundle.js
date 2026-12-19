@@ -248,11 +248,11 @@ var apps_default = {
         if (hasIcon) {
           const kind = sub === "/icon.png" ? "icon180" : "icon512";
           const key = cur && cur.iconVersion ? iconKeyFor(kind, id, cur) : `${kind}:${id}`;
-          const buf = await env.APPS_KV.get(key, "arrayBuffer");
+          const buf = await env.APPS_KV.get(key, { type: "arrayBuffer", cacheTtl: 86400 });
           if (!buf) return err("STORE", "\u5716\u6A19\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
           const etag2 = `"icon-${(cur && cur.iconSha || meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
           if (req.headers.get("if-none-match") === etag2)
-            return new Response(null, { status: 304, headers: { etag: etag2 } });
+            return new Response(null, { status: 304, headers: { etag: etag2, "cache-control": "no-cache" } });
           return new Response(buf, { headers: { ...ICON_HEADERS, etag: etag2 } });
         }
         if (sub === "/icon-512.png") return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
@@ -260,7 +260,7 @@ var apps_default = {
       }
       const etag = `"${(cur && cur.sha256 || meta.sha256 || "").slice(0, 16)}-v${meta.currentVersion || 1}-i${INJECT_VERSION}"`;
       if (req.headers.get("if-none-match") === etag)
-        return new Response(null, { status: 304, headers: { etag } });
+        return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
       if (req.method === "GET") countOpen(env, ctx, id);
       const titleHash = (await sha256Hex(String(meta.title || ""))).slice(0, 12);
       const cacheKey = new Request(
@@ -275,7 +275,7 @@ var apps_default = {
           return new Response(hit.body, { status: hit.status, headers });
         }
       }
-      const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
+      const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`, { cacheTtl: 86400 });
       if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
       const res = new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {

@@ -131,11 +131,11 @@ export default {
         if (hasIcon) {
           const kind = sub === "/icon.png" ? "icon180" : "icon512";
           const key = cur && cur.iconVersion ? iconKeyFor(kind, id, cur) : `${kind}:${id}`;
-          const buf = await env.APPS_KV.get(key, "arrayBuffer");
+          const buf = await env.APPS_KV.get(key, { type: "arrayBuffer", cacheTtl: 86400 });
           if (!buf) return err("STORE", "圖標暫時不可用，請稍後再試", 503, rid);
           const etag = `"icon-${((cur && cur.iconSha) || meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
           if (req.headers.get("if-none-match") === etag)
-            return new Response(null, { status: 304, headers: { etag } });
+            return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
           return new Response(buf, { headers: { ...ICON_HEADERS, etag } });
         }
         if (sub === "/icon-512.png") return err("VALIDATE", "路徑不存在", 404, rid);
@@ -143,7 +143,7 @@ export default {
       }
       const etag = `"${(((cur && cur.sha256) || meta.sha256 || "")).slice(0, 16)}-v${meta.currentVersion || 1}-i${INJECT_VERSION}"`;
       if (req.headers.get("if-none-match") === etag)
-        return new Response(null, { status: 304, headers: { etag } });
+        return new Response(null, { status: 304, headers: { etag, "cache-control": "no-cache" } });
       if (req.method === "GET") countOpen(env, ctx, id);
       // Edge cache keyed by content identity: a new version/rollback has a
       // different key, so stale HTML can never be served. Meta (disabled /
@@ -165,7 +165,7 @@ export default {
           return new Response(hit.body, { status: hit.status, headers });
         }
       }
-      const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
+      const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`, { cacheTtl: 86400 });
       if (!html) return err("STORE", "內容暫時不可用，請稍後再試", 503, rid);
       const res = new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {

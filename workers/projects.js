@@ -302,8 +302,8 @@ export async function listProjects(env, principal, appsOrigin) {
 export async function storageStats(env) {
   let projects = 0, versions = 0, htmlBytes = 0, iconBytes = 0;
   const byOwner = {};
-  for (const name of await listAllKeys(env, "meta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const metaNames = await listAllKeys(env, "meta:");
+  for (const raw of await Promise.all(metaNames.map((n) => env.APPS_KV.get(n)))) {
     if (!raw) continue;
     let parsed; try { parsed = JSON.parse(raw); } catch { continue; }
     const meta = normalizeMeta(parsed);
@@ -320,15 +320,15 @@ export async function storageStats(env) {
     byOwner[owner] = (byOwner[owner] || 0) + ownerBytes;
   }
   let totalOpens = 0;
-  for (const name of await listAllKeys(env, "stats:")) {
-    const raw = await env.APPS_KV.get(name);
+  const statsNames = await listAllKeys(env, "stats:");
+  for (const raw of await Promise.all(statsNames.map((n) => env.APPS_KV.get(n)))) {
     if (!raw) continue;
     try { totalOpens += JSON.parse(raw).opens || 0; } catch {}
   }
   // Backup-space and audit usage, so the overview is not systematically low.
   let backupBytes = 0;
-  for (const name of await listAllKeys(env, "backupmeta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const bkNames = await listAllKeys(env, "backupmeta:");
+  for (const raw of await Promise.all(bkNames.map((n) => env.APPS_KV.get(n)))) {
     if (!raw) continue;
     try { backupBytes += JSON.parse(raw).storedBytes || 0; } catch {}
   }

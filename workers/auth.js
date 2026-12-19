@@ -139,19 +139,29 @@ export async function tokenPrincipal(req, env) {
     token: { id: rec.id, name: rec.name, scopes: rec.scopes || [] } };
 }
 
+const principalCache = new Map();
+export function clearPrincipalCache() { principalCache.clear(); } // isolate-local, 10s; revocation delay <=10s
 export async function principal(req, env) {
   const tp = await tokenPrincipal(req, env);
   if (tp) return tp;
   const token = cookieValue(req, SESSION_COOKIE);
+  if (token) {
+    const hit = principalCache.get(token);
+    if (hit && hit.exp > Date.now()) return hit.p;
+  }
   if (token) {
     const raw = await env.APPS_KV.get(`session:${await sha256Hex(token)}`);
     if (raw) {
       let session; try { session = JSON.parse(raw); } catch { return null; }
       if (session.expiresAt > Date.now()) {
         const user = await getUser(env, session.username);
-        if (user && !user.disabled && (user.sessionVersion || 1) === session.sessionVersion)
-          return { username: user.username, role: user.role, legacy: false,
+        if (user && !user.disabled && (user.sessionVersion || 1) === session.sessionVersion) {
+          const p = { username: user.username, role: user.role, legacy: false,
                    mustChangePassword: !!user.mustChangePassword };
+          if (principalCache.size > 200) principalCache.clear();
+          principalCache.set(token, { p, exp: Date.now() + 10000 });
+          return p;
+        }
       }
     }
   }
