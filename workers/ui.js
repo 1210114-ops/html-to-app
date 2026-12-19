@@ -567,12 +567,21 @@ async function renderUpload(target) {
       i.src = u;
     });
     const side = Math.min(img.width, img.height), sx = (img.width - side) / 2, sy = (img.height - side) / 2;
-    const make = (size) => new Promise((r) => {
+    const make = async (size) => {
       const c = document.createElement("canvas"); c.width = c.height = size;
       const x = c.getContext("2d"); x.fillStyle = bgColor; x.fillRect(0, 0, size, size);
       x.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-      c.toBlob(r, "image/png");
-    });
+      let blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      if (!blob) throw new Error("icon encode failed");
+      if (blob.size > 500 * 1024) { // posterize to fit server 512KB cap
+        const d = x.getImageData(0, 0, size, size);
+        for (let i = 0; i < d.data.length; i += 4)
+          for (let j = 0; j < 3; j++) d.data[i + j] = Math.round(d.data[i + j] / 32) * 32;
+        x.putImageData(d, 0, 0);
+        blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      }
+      return blob;
+    };
     return { icon180: await make(180), icon512: await make(512) };
   }
   let prevUrl = null;
@@ -604,7 +613,13 @@ async function renderUpload(target) {
       if (title.value.trim()) fd.append("title", title.value.trim());
       if (note.value.trim()) fd.append("note", note.value.trim());
       if (iconBlobs) { fd.append("icon180", iconBlobs.icon180, "icon.png"); fd.append("icon512", iconBlobs.icon512, "icon-512.png"); }
-      const d = await api("/upload", { method: "POST", body: fd });
+      let d;
+      try { d = await api("/upload", { method: "POST", body: fd }); }
+      catch (e1) {
+        if (!/fetch|network|load/i.test(e1.message)) throw e1;
+        showToast("網路不穩，自動重試一次…");
+        d = await api("/upload", { method: "POST", body: fd });
+      }
       const link = el("a", "", d.url); link.href = d.url; link.target = "_blank";
       out.append(el("p", "ok", "完成（v" + d.version + "）："), link,
         el("p", "muted", "用 Safari 開啟後，分享 → 加入主畫面。" +
@@ -690,7 +705,22 @@ async function renderOverview() {
     auditToggle.textContent = "最近活動（" + audit.length + " 筆）"
       + (auditBody.hidden ? "▸ 點擊展開" : "▾ 點擊收合");
   });
-  auditCard.append(auditToggle, auditBody);
+  const expRow = el("div", "row");
+  const expDays = el("select");
+  for (const [v, t] of [["1", "最近 1 天"], ["7", "最近 7 天"], ["30", "最近 30 天"], ["90", "最近 90 天"]]) {
+    const o = el("option", "", t); o.value = v; if (v === "7") o.selected = true; expDays.append(o);
+  }
+  const expFmt = el("select");
+  for (const v of ["json", "csv"]) { const o = el("option", "", v.toUpperCase()); o.value = v; expFmt.append(o); }
+  const expAction = el("input"); expAction.placeholder = "動作篩選（選填，如 upload.fail）";
+  expRow.append(expDays, expFmt, expAction,
+    btn("匯出詳細日誌", "small", () => {
+      const qs = new URLSearchParams({ format: expFmt.value, days: expDays.value });
+      if (expAction.value.trim()) qs.set("action", expAction.value.trim());
+      location.href = "/api/admin/audit/export?" + qs.toString();
+      showToast("⬇️ 日誌匯出中");
+    }));
+  auditCard.append(el("h2", "", "活動日誌"), expRow, auditToggle, auditBody);
   app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
 }
 

@@ -1241,12 +1241,21 @@ async function renderUpload(target) {
       i.src = u;
     });
     const side = Math.min(img.width, img.height), sx = (img.width - side) / 2, sy = (img.height - side) / 2;
-    const make = (size) => new Promise((r) => {
+    const make = async (size) => {
       const c = document.createElement("canvas"); c.width = c.height = size;
       const x = c.getContext("2d"); x.fillStyle = bgColor; x.fillRect(0, 0, size, size);
       x.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-      c.toBlob(r, "image/png");
-    });
+      let blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      if (!blob) throw new Error("icon encode failed");
+      if (blob.size > 500 * 1024) { // posterize to fit server 512KB cap
+        const d = x.getImageData(0, 0, size, size);
+        for (let i = 0; i < d.data.length; i += 4)
+          for (let j = 0; j < 3; j++) d.data[i + j] = Math.round(d.data[i + j] / 32) * 32;
+        x.putImageData(d, 0, 0);
+        blob = await new Promise((r) => c.toBlob(r, "image/png"));
+      }
+      return blob;
+    };
     return { icon180: await make(180), icon512: await make(512) };
   }
   let prevUrl = null;
@@ -1278,7 +1287,13 @@ async function renderUpload(target) {
       if (title.value.trim()) fd.append("title", title.value.trim());
       if (note.value.trim()) fd.append("note", note.value.trim());
       if (iconBlobs) { fd.append("icon180", iconBlobs.icon180, "icon.png"); fd.append("icon512", iconBlobs.icon512, "icon-512.png"); }
-      const d = await api("/upload", { method: "POST", body: fd });
+      let d;
+      try { d = await api("/upload", { method: "POST", body: fd }); }
+      catch (e1) {
+        if (!/fetch|network|load/i.test(e1.message)) throw e1;
+        showToast("\u7DB2\u8DEF\u4E0D\u7A69\uFF0C\u81EA\u52D5\u91CD\u8A66\u4E00\u6B21\u2026");
+        d = await api("/upload", { method: "POST", body: fd });
+      }
       const link = el("a", "", d.url); link.href = d.url; link.target = "_blank";
       out.append(el("p", "ok", "\u5B8C\u6210\uFF08v" + d.version + "\uFF09\uFF1A"), link,
         el("p", "muted", "\u7528 Safari \u958B\u555F\u5F8C\uFF0C\u5206\u4EAB \u2192 \u52A0\u5165\u4E3B\u756B\u9762\u3002" +
@@ -1364,7 +1379,22 @@ async function renderOverview() {
     auditToggle.textContent = "\u6700\u8FD1\u6D3B\u52D5\uFF08" + audit.length + " \u7B46\uFF09"
       + (auditBody.hidden ? "\u25B8 \u9EDE\u64CA\u5C55\u958B" : "\u25BE \u9EDE\u64CA\u6536\u5408");
   });
-  auditCard.append(auditToggle, auditBody);
+  const expRow = el("div", "row");
+  const expDays = el("select");
+  for (const [v, t] of [["1", "\u6700\u8FD1 1 \u5929"], ["7", "\u6700\u8FD1 7 \u5929"], ["30", "\u6700\u8FD1 30 \u5929"], ["90", "\u6700\u8FD1 90 \u5929"]]) {
+    const o = el("option", "", t); o.value = v; if (v === "7") o.selected = true; expDays.append(o);
+  }
+  const expFmt = el("select");
+  for (const v of ["json", "csv"]) { const o = el("option", "", v.toUpperCase()); o.value = v; expFmt.append(o); }
+  const expAction = el("input"); expAction.placeholder = "\u52D5\u4F5C\u7BE9\u9078\uFF08\u9078\u586B\uFF0C\u5982 upload.fail\uFF09";
+  expRow.append(expDays, expFmt, expAction,
+    btn("\u532F\u51FA\u8A73\u7D30\u65E5\u8A8C", "small", () => {
+      const qs = new URLSearchParams({ format: expFmt.value, days: expDays.value });
+      if (expAction.value.trim()) qs.set("action", expAction.value.trim());
+      location.href = "/api/admin/audit/export?" + qs.toString();
+      showToast("\u2B07\uFE0F \u65E5\u8A8C\u532F\u51FA\u4E2D");
+    }));
+  auditCard.append(el("h2", "", "\u6D3B\u52D5\u65E5\u8A8C"), expRow, auditToggle, auditBody);
   app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
 }
 
@@ -2298,7 +2328,7 @@ async function handleUpload(req, env, rid) {
   if (auth.response) return auth.response;
   const p = auth.principal;
   const fail = async (code, msg, status) => {
-    await audit(env, p.username, "project.upload.fail", { code, message: msg, status });
+    await audit(env, p.username, "project.upload.fail", { code, message: msg, status, ipHash: (await sha256Hex(req.headers.get("cf-connecting-ip") || "")).slice(0, 12) });
     return err(code, msg, status, rid);
   };
   const form = await req.formData().catch(() => null);
@@ -3022,6 +3052,59 @@ var upload_default = {
             }
           }
           return json({ ok: true, events });
+        }
+        if (path === "/api/admin/audit/export" && req.method === "GET") {
+          const q = new URL(req.url).searchParams;
+          const format = q.get("format") === "csv" ? "csv" : "json";
+          const days = Math.min(90, Math.max(1, Number(q.get("days")) || 7));
+          const actionFilter = (q.get("action") || "").slice(0, 60);
+          const since = Date.now() - days * 864e5;
+          const names = (await listAllKeys(env, "audit:")).sort().reverse();
+          const events = [];
+          for (const n of names) {
+            const at = n.split(":")[1] ? Date.parse(n.slice(6, 30)) : NaN;
+            const raw = await env.APPS_KV.get(n);
+            if (!raw) continue;
+            let e;
+            try {
+              e = JSON.parse(raw);
+            } catch {
+              continue;
+            }
+            if (Date.parse(e.at) < since) continue;
+            if (actionFilter && !(e.action || "").includes(actionFilter)) continue;
+            events.push(e);
+            if (events.length >= 5e3) break;
+          }
+          await audit(env, p.username, "audit.export", { format, days, count: events.length });
+          const stamp = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+          if (format === "csv") {
+            const esc = (v) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
+            const rows = [["at", "actor", "action", "code", "status", "detail"].join(",")];
+            for (const e of events) rows.push([
+              e.at,
+              e.actor,
+              e.action,
+              e.detail?.code || "",
+              e.detail?.status || "",
+              JSON.stringify(e.detail || {})
+            ].map(esc).join(","));
+            return new Response(rows.join("\n"), { headers: {
+              "content-type": "text/csv; charset=utf-8",
+              "content-disposition": `attachment; filename="audit-${stamp}.csv"`,
+              "cache-control": "no-store"
+            } });
+          }
+          return new Response(JSON.stringify({
+            exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+            days,
+            count: events.length,
+            events
+          }, null, 2), { headers: {
+            "content-type": "application/json; charset=utf-8",
+            "content-disposition": `attachment; filename="audit-${stamp}.json"`,
+            "cache-control": "no-store"
+          } });
         }
         if (path === "/api/admin/users" && req.method === "GET") {
           const users = [];

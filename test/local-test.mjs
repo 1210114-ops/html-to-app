@@ -707,5 +707,15 @@ const meNotice2 = await (await get("/api/me", aliceCookie3)).json();
 check("notice seen not repeated", meNotice2.notice === null);
 check("notice UI present", pageText.includes("登入通知") && pageText.includes("showNotice"));
 
+
+// --- audit export ---
+const expJson = await get("/api/admin/audit/export?format=json&days=7", adminCookie);
+const expData = await expJson.json();
+check("audit export json", expJson.status === 200 && Array.isArray(expData.events) && expData.count >= 1);
+const expCsv = await get("/api/admin/audit/export?format=csv&days=7&action=login", adminCookie);
+check("audit export csv", expCsv.status === 200 && (await expCsv.text()).startsWith("at,actor,action"));
+check("audit export admin only", (await get("/api/admin/audit/export", aliceCookie3)).status === 403);
+check("audit export UI", pageText.includes("匯出詳細日誌"));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

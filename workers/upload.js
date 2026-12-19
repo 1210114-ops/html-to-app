@@ -114,7 +114,7 @@ async function handleUpload(req, env, rid) {
   if (auth.response) return auth.response;
   const p = auth.principal;
   const fail = async (code, msg, status) => {
-    await audit(env, p.username, "project.upload.fail", { code, message: msg, status });
+    await audit(env, p.username, "project.upload.fail", { code, message: msg, status, ipHash: (await sha256Hex(req.headers.get("cf-connecting-ip") || "")).slice(0, 12) });
     return err(code, msg, status, rid);
   };
   const form = await req.formData().catch(() => null);
@@ -724,6 +724,44 @@ export default {
             try { events.push(JSON.parse(raw)); } catch {}
           }
           return json({ ok: true, events });
+        }
+
+        if (path === "/api/admin/audit/export" && req.method === "GET") {
+          const q = new URL(req.url).searchParams;
+          const format = q.get("format") === "csv" ? "csv" : "json";
+          const days = Math.min(90, Math.max(1, Number(q.get("days")) || 7));
+          const actionFilter = (q.get("action") || "").slice(0, 60);
+          const since = Date.now() - days * 86400000;
+          const names = (await listAllKeys(env, "audit:")).sort().reverse();
+          const events = [];
+          for (const n of names) {
+            const at = n.split(":")[1] ? Date.parse(n.slice(6, 30)) : NaN;
+            const raw = await env.APPS_KV.get(n);
+            if (!raw) continue;
+            let e; try { e = JSON.parse(raw); } catch { continue; }
+            if (Date.parse(e.at) < since) continue;
+            if (actionFilter && !(e.action || "").includes(actionFilter)) continue;
+            events.push(e);
+            if (events.length >= 5000) break;
+          }
+          await audit(env, p.username, "audit.export", { format, days, count: events.length });
+          const stamp = new Date().toISOString().slice(0, 10);
+          if (format === "csv") {
+            const esc = (v) => '"' + String(v ?? "").replaceAll('"', '""') + '"';
+            const rows = [["at", "actor", "action", "code", "status", "detail"].join(",")];
+            for (const e of events) rows.push([e.at, e.actor, e.action,
+              e.detail?.code || "", e.detail?.status || "",
+              JSON.stringify(e.detail || {})].map(esc).join(","));
+            return new Response(rows.join("\n"), { headers: {
+              "content-type": "text/csv; charset=utf-8",
+              "content-disposition": `attachment; filename="audit-${stamp}.csv"`,
+              "cache-control": "no-store" } });
+          }
+          return new Response(JSON.stringify({ exportedAt: new Date().toISOString(),
+            days, count: events.length, events }, null, 2), { headers: {
+            "content-type": "application/json; charset=utf-8",
+            "content-disposition": `attachment; filename="audit-${stamp}.json"`,
+            "cache-control": "no-store" } });
         }
 
         if (path === "/api/admin/users" && req.method === "GET") {
