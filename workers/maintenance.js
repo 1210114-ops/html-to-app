@@ -4,8 +4,8 @@
 // never locked out by a broken flag.
 let cache = null; // { at, cfg } isolate-local, 10s
 
-export async function getMaintenance(env) {
-  if (cache && Date.now() - cache.at < 10000) return cache.cfg;
+export async function getMaintenance(env, fresh = false) {
+  if (!fresh && cache && Date.now() - cache.at < 10000) return cache.cfg;
   let cfg = null;
   try {
     const raw = await env.APPS_KV.get("maintenance:config");

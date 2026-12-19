@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.1 — 2026-12-19
+
+- QR Code sharing: per-project QR button (list + detail) generating the QR
+  locally in the browser (vendored MIT qrcode-generator, no external API),
+  with PNG download and native share/copy.
+- Fix "end maintenance" button sometimes missing: admin maintenance read
+  bypasses the isolate cache, button shows when enabled or active, and the
+  admin maintenance banner now carries its own end-maintenance button.
+- Tests: 138 passing.
+
 ## 1.5.2 — 2026-12-19
 
 - Fix project-card layout on phones: action buttons move to their own row

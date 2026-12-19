@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.5.2).
+// Local test harness: mock KV, exercise both workers end to end (v1.6.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -62,6 +62,7 @@ const scriptBody = pageText.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)[1
 let scriptParses = true;
 try { new Function(scriptBody); } catch { scriptParses = false; }
 check("page script parses (no syntax error)", scriptParses);
+check("QR code UI present", pageText.includes("showQr") && pageText.includes("QR Code"));
 check("end maintenance button present", pageText.includes("結束維護模式"));
 check("hidden override CSS present", pageText.includes("[hidden]{display:none!important}"));
 check("page visual spec colors", pageText.includes("#070A12") && pageText.includes("#4C8DFF"));

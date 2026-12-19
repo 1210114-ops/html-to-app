@@ -122,7 +122,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.5.2", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.6.1", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -385,9 +385,11 @@ export default {
         if (auth.response) return auth.response;
         const p = auth.principal;
 
-        if (path === "/api/admin/maintenance" && req.method === "GET")
-          return json({ ok: true, maintenance: await getMaintenance(env) || { enabled: false },
-            active: maintenanceActive(await getMaintenance(env)) });
+        if (path === "/api/admin/maintenance" && req.method === "GET") {
+          const freshCfg = await getMaintenance(env, true);
+          return json({ ok: true, maintenance: freshCfg || { enabled: false },
+            active: maintenanceActive(freshCfg) });
+        }
         if (path === "/api/admin/maintenance" && req.method === "PUT") {
           const body = await readJson(req);
           const startsAt = body.startsAt || null, endsAt = body.endsAt || null;

@@ -64,8 +64,8 @@ var ICON_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAIAAACyr5FlAAABRklEQVR42u3S
 
 // workers/maintenance.js
 var cache = null;
-async function getMaintenance(env) {
-  if (cache && Date.now() - cache.at < 1e4) return cache.cfg;
+async function getMaintenance(env, fresh = false) {
+  if (!fresh && cache && Date.now() - cache.at < 1e4) return cache.cfg;
   let cfg = null;
   try {
     const raw = await env.APPS_KV.get("maintenance:config");
