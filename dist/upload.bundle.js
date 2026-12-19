@@ -276,7 +276,7 @@ async function clearLoginFailures(req, env, username) {
 }
 
 // workers/projects.js
-var MAX_VERSIONS = 10;
+var MAX_VERSIONS = 3;
 async function getMeta(env, id) {
   const raw = await env.APPS_KV.get(`meta:${id}`);
   return raw ? JSON.parse(raw) : null;
@@ -1010,7 +1010,7 @@ async function renderDetail(p) {
   const tagInput = el("input"); tagInput.value = (proj.tags || []).join(", ");
   tagInput.placeholder = "\u6A19\u7C64\uFF0C\u9017\u865F\u5206\u9694\uFF08\u6700\u591A 10 \u500B\uFF09";
   const retInput = el("input"); retInput.type = "number";
-  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 10;
+  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 3;
   settings.append(
     el("label", "", "\u9023\u7D50\u5230\u671F\u6642\u9593\uFF08\u7559\u7A7A = \u6C38\u4E0D\u5230\u671F\uFF1B\u5230\u671F\u5F8C\u5167\u5BB9\u56DE 410\uFF09"), expInput,
     el("label", "", "\u6A19\u7C64"), tagInput,
@@ -1025,7 +1025,7 @@ async function renderDetail(p) {
         renderDetail(proj);
       } catch (e) { errBox.textContent = e.message; }
     }));
-  tl.append(el("h2", "", "\u7248\u672C\u6B77\u53F2\uFF08\u4FDD\u7559\u6700\u8FD1 " + (proj.retention || 10) + " \u7248\uFF0C\u91D8\u9078\u4E0D\u4FEE\u526A\uFF09"));
+  tl.append(el("h2", "", "\u7248\u672C\u6B77\u53F2\uFF08\u4FDD\u7559\u6700\u8FD1 " + (proj.retention || 3) + " \u7248\uFF0C\u91D8\u9078\u4E0D\u4FEE\u526A\uFF09"));
   const timeline = el("div", "timeline");
   for (const v of [...d.versions].reverse()) {
     const row = el("div", "ver" + (v.current ? " current" : ""));
@@ -2052,7 +2052,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.2.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.2.1", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {

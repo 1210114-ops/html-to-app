@@ -433,7 +433,7 @@ async function renderDetail(p) {
   const tagInput = el("input"); tagInput.value = (proj.tags || []).join(", ");
   tagInput.placeholder = "標籤，逗號分隔（最多 10 個）";
   const retInput = el("input"); retInput.type = "number";
-  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 10;
+  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 3;
   settings.append(
     el("label", "", "連結到期時間（留空 = 永不到期；到期後內容回 410）"), expInput,
     el("label", "", "標籤"), tagInput,
@@ -448,7 +448,7 @@ async function renderDetail(p) {
         renderDetail(proj);
       } catch (e) { errBox.textContent = e.message; }
     }));
-  tl.append(el("h2", "", "版本歷史（保留最近 " + (proj.retention || 10) + " 版，釘選不修剪）"));
+  tl.append(el("h2", "", "版本歷史（保留最近 " + (proj.retention || 3) + " 版，釘選不修剪）"));
   const timeline = el("div", "timeline");
   for (const v of [...d.versions].reverse()) {
     const row = el("div", "ver" + (v.current ? " current" : ""));

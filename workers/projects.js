@@ -3,7 +3,7 @@
 import { sha256Hex, sha256BytesHex, extractTitle } from "./shared.js";
 import { audit, canAccessProject } from "./auth.js";
 
-export const MAX_VERSIONS = 10;
+export const MAX_VERSIONS = 3;
 
 export async function getMeta(env, id) {
   const raw = await env.APPS_KV.get(`meta:${id}`);

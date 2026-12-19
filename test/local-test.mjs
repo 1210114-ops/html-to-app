@@ -218,7 +218,7 @@ check("re-enabled 200 + renamed", (await apps.fetch(new Request(`https://a/a/${p
 const dl = await get(`/api/projects/${pid}/download`, aliceCookie3);
 check("download current html", dl.status === 200 && (await dl.text()).includes("<h1>v1</h1>"));
 
-// retention: 12 more versions -> keep 10
+// retention: 12 more versions -> keep 3 (default)
 let rev = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project.rev;
 for (let i = 3; i <= 14; i++) {
   const r = await uploadFile(aliceCookie3, htmlFile("Alice工具", "v" + i),
@@ -226,7 +226,7 @@ for (let i = 3; i <= 14; i++) {
   rev = (await r.json()).rev;
 }
 const detail5 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
-check("retention keeps 10 versions", detail5.versions.length === 10 && detail5.project.currentVersion === 14);
+check("retention keeps 3 versions", detail5.versions.length === 3 && detail5.project.currentVersion === 14);
 check("pruned blob gone", !store.has(`html:${pid}:v1`) && store.has(`html:${pid}:v14`));
 
 // --- legacy format project + lazy migration ---

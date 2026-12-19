@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1 — 2026-12-19
+
+- Default version retention changed from 10 to 3 (pinned/current exempt).
+
 ## 2.2.0 — 2026-12-19
 
 - Upload limit raised from 2MB to 10MB (upload, paste, publish API),
