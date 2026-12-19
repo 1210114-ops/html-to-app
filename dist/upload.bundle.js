@@ -837,6 +837,32 @@ async function renderLogin(status) {
   app.replaceChildren(card);
 }
 
+function skeletonCards() {
+  const wrap = el("div");
+  for (let i = 0; i < 3; i++) {
+    const c = el("div", "card skel");
+    c.append(el("div", "skel-line w60"), el("div", "skel-line w40"), el("div", "skel-line w80"));
+    wrap.append(c);
+  }
+  return wrap;
+}
+function attachPullRefresh(hint, reload) {
+  let startY = null;
+  const onStart = (e) => { if (window.scrollY <= 0) startY = e.touches[0].clientY; };
+  const onMove = (e) => {
+    if (startY == null) return;
+    const dy = e.touches[0].clientY - startY;
+    hint.textContent = dy > 70 ? "\u653E\u958B\u91CD\u65B0\u6574\u7406" : "\u2193 \u4E0B\u62C9\u91CD\u65B0\u6574\u7406";
+    hint.style.transform = "translateY(" + Math.min(dy / 3, 30) + "px)";
+  };
+  const onEnd = (e) => {
+    if (startY != null && e.changedTouches[0].clientY - startY > 70) reload();
+    startY = null; hint.style.transform = "";
+  };
+  document.addEventListener("touchstart", onStart, { passive: true });
+  document.addEventListener("touchmove", onMove, { passive: true });
+  document.addEventListener("touchend", onEnd, { once: true });
+}
 // ---------- \u5C08\u6848\u6E05\u55AE ----------
 async function renderProjects() {
   app.replaceChildren(skeletonCards());
@@ -2026,7 +2052,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.1.1", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.1.2", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {

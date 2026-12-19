@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.2 — 2026-12-19
+
+- Fix blank project list: skeleton/pull-refresh helper definitions were
+  missing; regression test now checks for the function definitions.
+
 ## 2.1.1 — 2026-12-19
 
 - Fix template library breaking the upload page: template HTML containing
