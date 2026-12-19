@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 — 2026-12-19
+
+- Fix: a literal newline inside a confirm string broke the whole admin page
+  script (blank page). Added a test that parses the served page script, and a
+  `[hidden]` CSS override so the tab capsule stays hidden before login.
+- Tests: 128 passing.
+
 ## 1.4.0 — 2026-12-19
 
 - Per-account backup space (10 MB default quota, admin-adjustable): gzip-compressed

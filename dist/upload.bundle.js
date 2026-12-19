@@ -532,6 +532,7 @@ var PAGE = `<!DOCTYPE html>
 --glass:rgba(255,255,255,.07);--glass-strong:rgba(20,26,40,.55);--card:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.04));
 --hi:inset 0 1px 0 rgba(255,255,255,.28);--shadow:0 18px 44px rgba(0,0,0,.42)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
 body{margin:0;font-family:-apple-system,"PingFang TC",sans-serif;background:var(--bg);color:var(--text);min-height:100dvh}
 .aurora{position:fixed;inset:-20%;z-index:-1;pointer-events:none;overflow:hidden}
 .aurora i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
@@ -776,8 +777,7 @@ async function renderDetail(p) {
     }),
     btn("\u4E0B\u8F09 HTML", "small", () => { location.href = "/api/projects/" + proj.id + "/download"; }),
     btn("\u5099\u4EFD\u6B64\u5C08\u6848", "small", async () => {
-      const includeVersions = confirm("\u5099\u4EFD\u300C" + proj.title + "\u300D\u5230\u500B\u4EBA\u5099\u4EFD\u7A7A\u9593\uFF0810MB \u914D\u984D\uFF09\uFF1F
-\u6309\u78BA\u5B9A = \u542B\u5168\u90E8\u7248\u672C\uFF1B\u6309\u53D6\u6D88 = \u53EA\u5099\u76EE\u524D\u7248\u672C\u3002");
+      const includeVersions = confirm("\u5099\u4EFD\u300C" + proj.title + "\u300D\u5230\u500B\u4EBA\u5099\u4EFD\u7A7A\u9593\uFF0810MB \u914D\u984D\uFF09\uFF1F\\n\u6309\u78BA\u5B9A = \u542B\u5168\u90E8\u7248\u672C\uFF1B\u6309\u53D6\u6D88 = \u53EA\u5099\u76EE\u524D\u7248\u672C\u3002");
       try {
         const d = await apiJson("/api/backups", "POST", { projectId: proj.id, includeVersions });
         alert("\u5099\u4EFD\u5B8C\u6210\uFF0C\u7528\u91CF " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes));
@@ -1494,7 +1494,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.4.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.4.1", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {

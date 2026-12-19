@@ -15,6 +15,7 @@ const PAGE = `<!DOCTYPE html>
 --glass:rgba(255,255,255,.07);--glass-strong:rgba(20,26,40,.55);--card:linear-gradient(160deg,rgba(255,255,255,.09),rgba(255,255,255,.04));
 --hi:inset 0 1px 0 rgba(255,255,255,.28);--shadow:0 18px 44px rgba(0,0,0,.42)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
 body{margin:0;font-family:-apple-system,"PingFang TC",sans-serif;background:var(--bg);color:var(--text);min-height:100dvh}
 .aurora{position:fixed;inset:-20%;z-index:-1;pointer-events:none;overflow:hidden}
 .aurora i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.55;will-change:transform}
@@ -259,7 +260,7 @@ async function renderDetail(p) {
     }),
     btn("下載 HTML", "small", () => { location.href = "/api/projects/" + proj.id + "/download"; }),
     btn("備份此專案", "small", async () => {
-      const includeVersions = confirm("備份「" + proj.title + "」到個人備份空間（10MB 配額）？\n按確定 = 含全部版本；按取消 = 只備目前版本。");
+      const includeVersions = confirm("備份「" + proj.title + "」到個人備份空間（10MB 配額）？\\n按確定 = 含全部版本；按取消 = 只備目前版本。");
       try {
         const d = await apiJson("/api/backups", "POST", { projectId: proj.id, includeVersions });
         alert("備份完成，用量 " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes));
