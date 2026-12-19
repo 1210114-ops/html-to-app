@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2 — 2026-12-19
+
+- Fix project-card layout on phones: action buttons move to their own row
+  below icon+info; meta line truncates instead of wrapping per character.
+- Tests: 137 passing.
+
 ## 1.5.1 — 2026-12-19
 
 - Per-project "Download HTML" button in the project list (detail page already

@@ -46,9 +46,11 @@ button.danger{color:var(--danger)}button.small{padding:8px 12px;font-size:13px;b
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .muted{color:var(--muted);font-size:13px}.err{color:var(--danger);font-size:14px;min-height:20px}
 .ok{color:var(--ok)}a{color:#8FBCFF;word-break:break-all}
-.proj{display:flex;gap:14px;align-items:center}
+.proj{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .proj img{width:56px;height:56px;border-radius:16px;flex:0 0 auto;background:rgba(255,255,255,.08);box-shadow:var(--hi)}
-.proj .grow{flex:1;min-width:0}.proj .title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proj .grow{flex:1 1 180px;min-width:0}
+.proj .grow .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.proj .actions{flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap}.proj .title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:rgba(255,255,255,.06)}
 .badge.off{color:var(--warn);border-color:rgba(255,179,64,.55)}
 nav.tabs{position:fixed;left:14px;right:14px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:20;display:flex;gap:4px;padding:7px;border-radius:999px;
@@ -229,7 +231,7 @@ function projectCard(p) {
   if (p.disabled) titleRow.append(el("span", "badge off", "已停用"));
   grow.append(titleRow, el("div", "muted",
     "v" + p.currentVersion + " · " + fmtBytes(p.size) + " · " + (p.owner || "舊專案") + " · " + fmtTime(p.updatedAt)));
-  const actions = el("div", "row");
+  const actions = el("div", "actions");
   const open = btn("開啟", "small", () => window.open(p.url, "_blank"));
   const copy = btn("複製連結", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "已複製"; });
   const detail = btn("版本", "small", () => renderDetail(p));

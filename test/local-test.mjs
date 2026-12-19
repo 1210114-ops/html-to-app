@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.5.1).
+// Local test harness: mock KV, exercise both workers end to end (v1.5.2).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -429,6 +429,7 @@ check("download own project HTML", dlRes.status === 200
   && (dlRes.headers.get("content-disposition") || "").includes("filename*=UTF-8''")
   && (await dlRes.text()).includes("<html>"));
 check("download IDOR blocked", [401, 403].includes((await get(`/api/projects/${pid}/download`, carolCookie2)).status));
+check("project card mobile layout CSS", pageText.includes(".proj .actions{flex:1 1 100%") && pageText.includes("flex-wrap:wrap"));
 check("download button in project list UI", pageText.includes("下載 HTML"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
