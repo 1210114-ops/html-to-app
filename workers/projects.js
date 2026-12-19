@@ -139,8 +139,9 @@ async function deletePrunedBlobs(env, meta, removed) {
 async function checkQuota(env, principal, { isNew, addBytes }) {
   if (principal.role === "admin" && !principal.token) return;
   let count = 0, bytes = 0;
-  for (const name of await listAllKeys(env, "meta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const metaNames = await listAllKeys(env, "meta:");
+  const metaRaws = await Promise.all(metaNames.map((n) => env.APPS_KV.get(n)));
+  for (const raw of metaRaws) {
     if (!raw) continue;
     let m; try { m = JSON.parse(raw); } catch { continue; }
     if (m.deleted || m.owner !== principal.username) continue;
@@ -275,22 +276,25 @@ export async function deleteProject(env, principal, meta) {
 }
 
 export async function listProjects(env, principal, appsOrigin) {
-  const out = [];
-  for (const name of await listAllKeys(env, "meta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const names = await listAllKeys(env, "meta:");
+  const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+  const metas = [];
+  for (const raw of raws) {
     if (!raw) continue;
     let meta; try { meta = JSON.parse(raw); } catch { continue; }
-    if (meta.deleted) continue;
-    if (!canAccessProject(principal, meta)) continue;
+    if (meta.deleted || !canAccessProject(principal, meta)) continue;
+    metas.push(meta);
+  }
+  const stats = await Promise.all(metas.map((m) => env.APPS_KV.get(`stats:${m.id}`)));
+  const out = metas.map((meta, i) => {
     const pm = publicMeta(meta, appsOrigin);
     try {
-      const rawStats = await env.APPS_KV.get(`stats:${meta.id}`);
-      const st = rawStats ? JSON.parse(rawStats) : null;
+      const st = stats[i] ? JSON.parse(stats[i]) : null;
       pm.opens = st ? st.opens || 0 : 0;
       pm.lastOpenAt = st ? st.lastOpenAt : null;
     } catch { pm.opens = 0; pm.lastOpenAt = null; }
-    out.push(pm);
-  }
+    return pm;
+  });
   out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return out;
 }

@@ -1,5 +1,5 @@
 // workers/shared.js
-var VERSION = "2.4.0.0";
+var VERSION = "2.4.0.1";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
@@ -441,8 +441,9 @@ async function deletePrunedBlobs(env, meta, removed) {
 async function checkQuota(env, principal2, { isNew, addBytes }) {
   if (principal2.role === "admin" && !principal2.token) return;
   let count = 0, bytes = 0;
-  for (const name of await listAllKeys(env, "meta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const metaNames = await listAllKeys(env, "meta:");
+  const metaRaws = await Promise.all(metaNames.map((n) => env.APPS_KV.get(n)));
+  for (const raw of metaRaws) {
     if (!raw) continue;
     let m;
     try {
@@ -607,9 +608,10 @@ async function deleteProject(env, principal2, meta) {
   return meta;
 }
 async function listProjects(env, principal2, appsOrigin2) {
-  const out = [];
-  for (const name of await listAllKeys(env, "meta:")) {
-    const raw = await env.APPS_KV.get(name);
+  const names = await listAllKeys(env, "meta:");
+  const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+  const metas = [];
+  for (const raw of raws) {
     if (!raw) continue;
     let meta;
     try {
@@ -617,20 +619,22 @@ async function listProjects(env, principal2, appsOrigin2) {
     } catch {
       continue;
     }
-    if (meta.deleted) continue;
-    if (!canAccessProject(principal2, meta)) continue;
+    if (meta.deleted || !canAccessProject(principal2, meta)) continue;
+    metas.push(meta);
+  }
+  const stats = await Promise.all(metas.map((m) => env.APPS_KV.get(`stats:${m.id}`)));
+  const out = metas.map((meta, i) => {
     const pm = publicMeta(meta, appsOrigin2);
     try {
-      const rawStats = await env.APPS_KV.get(`stats:${meta.id}`);
-      const st = rawStats ? JSON.parse(rawStats) : null;
+      const st = stats[i] ? JSON.parse(stats[i]) : null;
       pm.opens = st ? st.opens || 0 : 0;
       pm.lastOpenAt = st ? st.lastOpenAt : null;
     } catch {
       pm.opens = 0;
       pm.lastOpenAt = null;
     }
-    out.push(pm);
-  }
+    return pm;
+  });
   out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return out;
 }
@@ -1594,7 +1598,9 @@ async function renderOverview() {
     btn("\u532F\u51FA\u65E5\u8A8C CSV", "small", () => doExport("csv")));
   const auditNote = el("p", "muted", "\u6D3B\u52D5\u65E5\u8A8C\u4FDD\u7559 90 \u5929\uFF0C\u532F\u51FA\u542B\u5B8C\u6574\u4E8B\u4EF6\uFF08\u6642\u9593\uFF0F\u64CD\u4F5C\u8005\uFF0F\u52D5\u4F5C\uFF0F\u8A73\u7D30\u5167\u5BB9\uFF09\u3002");
   auditCard.append(el("h2", "", "\u6D3B\u52D5\u65E5\u8A8C"), auditNote, expRow, auditToggle, auditBody);
-  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
+  const [bkCard, sysCard, maintCard, ntCard] = await Promise.all(
+    [adminBackupsCard(), systemBackupCard(), maintenanceCard(), noticeCard()]);
+  app.replaceChildren(card, bkCard, sysCard, maintCard, ntCard, auditCard);
 }
 
 // ---------- \u5E33\u865F\u7BA1\u7406 ----------
@@ -3364,9 +3370,9 @@ var upload_default = {
           return json({ ok: true, stats: await storageStats(env) });
         if (path === "/api/admin/audit" && req.method === "GET") {
           const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 50);
+          const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
           const events = [];
-          for (const n of names) {
-            const raw = await env.APPS_KV.get(n);
+          for (const raw of raws) {
             if (!raw) continue;
             try {
               events.push(JSON.parse(raw));

@@ -903,7 +903,9 @@ async function renderOverview() {
     btn("匯出日誌 CSV", "small", () => doExport("csv")));
   const auditNote = el("p", "muted", "活動日誌保留 90 天，匯出含完整事件（時間／操作者／動作／詳細內容）。");
   auditCard.append(el("h2", "", "活動日誌"), auditNote, expRow, auditToggle, auditBody);
-  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), await noticeCard(), auditCard);
+  const [bkCard, sysCard, maintCard, ntCard] = await Promise.all(
+    [adminBackupsCard(), systemBackupCard(), maintenanceCard(), noticeCard()]);
+  app.replaceChildren(card, bkCard, sysCard, maintCard, ntCard, auditCard);
 }
 
 // ---------- 帳號管理 ----------

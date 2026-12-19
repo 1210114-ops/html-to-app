@@ -791,9 +791,9 @@ export default {
 
         if (path === "/api/admin/audit" && req.method === "GET") {
           const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 50);
+          const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
           const events = [];
-          for (const n of names) {
-            const raw = await env.APPS_KV.get(n);
+          for (const raw of raws) {
             if (!raw) continue;
             try { events.push(JSON.parse(raw)); } catch {}
           }
