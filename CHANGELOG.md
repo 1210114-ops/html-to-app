@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2 — 2026-12-19
+
+- Admin overview: one-tap "End maintenance mode" button (with confirmation)
+  shown while maintenance is enabled.
+- Tests: 129 passing.
+
 ## 1.4.1 — 2026-12-19
 
 - Fix: a literal newline inside a confirm string broke the whole admin page

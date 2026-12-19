@@ -603,6 +603,22 @@ async function maintenanceCard() {
       } catch (e) { errBox.textContent = e.message; }
     }),
     el("p", "muted", "管理員登入後可繞過維護模式；開關約 60 秒內全球生效。"));
+  if (cfg.enabled) {
+    const endBtn = btn("結束維護模式", "primary", async () => {
+      if (!confirm("確定結束維護模式？一般使用者將可立即存取後台。")) return;
+      endBtn.disabled = true;
+      try {
+        await apiJson("/api/admin/maintenance", "PUT", {
+          enabled: false, contentMaintenance: false,
+          message: cfg.message || "", startsAt: null, endsAt: null,
+        });
+        location.reload();
+      } catch (e) { errBox.textContent = e.message; endBtn.disabled = false; }
+    });
+    endBtn.style.background = "linear-gradient(160deg,rgba(90,220,160,.95),rgba(30,170,110,.9))";
+    endBtn.style.marginTop = "10px";
+    card.append(endBtn);
+  }
   return card;
 }
 

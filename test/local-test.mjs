@@ -62,6 +62,7 @@ const scriptBody = pageText.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)[1
 let scriptParses = true;
 try { new Function(scriptBody); } catch { scriptParses = false; }
 check("page script parses (no syntax error)", scriptParses);
+check("end maintenance button present", pageText.includes("結束維護模式"));
 check("hidden override CSS present", pageText.includes("[hidden]{display:none!important}"));
 check("page visual spec colors", pageText.includes("#070A12") && pageText.includes("#4C8DFF"));
 check("admin page served", (await upload.fetch(new Request("https://u/admin"), env)).status === 200);

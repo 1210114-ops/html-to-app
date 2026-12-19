@@ -1120,6 +1120,22 @@ async function maintenanceCard() {
       } catch (e) { errBox.textContent = e.message; }
     }),
     el("p", "muted", "\u7BA1\u7406\u54E1\u767B\u5165\u5F8C\u53EF\u7E5E\u904E\u7DAD\u8B77\u6A21\u5F0F\uFF1B\u958B\u95DC\u7D04 60 \u79D2\u5167\u5168\u7403\u751F\u6548\u3002"));
+  if (cfg.enabled) {
+    const endBtn = btn("\u7D50\u675F\u7DAD\u8B77\u6A21\u5F0F", "primary", async () => {
+      if (!confirm("\u78BA\u5B9A\u7D50\u675F\u7DAD\u8B77\u6A21\u5F0F\uFF1F\u4E00\u822C\u4F7F\u7528\u8005\u5C07\u53EF\u7ACB\u5373\u5B58\u53D6\u5F8C\u53F0\u3002")) return;
+      endBtn.disabled = true;
+      try {
+        await apiJson("/api/admin/maintenance", "PUT", {
+          enabled: false, contentMaintenance: false,
+          message: cfg.message || "", startsAt: null, endsAt: null,
+        });
+        location.reload();
+      } catch (e) { errBox.textContent = e.message; endBtn.disabled = false; }
+    });
+    endBtn.style.background = "linear-gradient(160deg,rgba(90,220,160,.95),rgba(30,170,110,.9))";
+    endBtn.style.marginTop = "10px";
+    card.append(endBtn);
+  }
   return card;
 }
 
@@ -1494,7 +1510,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.4.1", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.4.2", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
