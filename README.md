@@ -49,6 +49,12 @@ Key design decisions:
   already have one**. (Missing viewport is the #1 cause of "layout looks wrong on the
   home screen": iOS falls back to a ~980px layout viewport. Status bar defaults to
   opaque `default` so content is never hidden under it.)
+- **Optional custom icon.** Pick any image on the upload page; the browser
+  center-crops it, fills transparency with a chosen background, and converts it to
+  180×180 + 512×512 PNG before upload — the original photo and its EXIF never leave
+  the device. The server validates PNG format/dimensions (512 KB cap), stores the
+  icons in KV, and deletes them with the app. Invalid icons are rejected with an
+  error, never silently replaced by the default.
 - **Read-back verification.** Uploads are read back from KV and SHA-256-verified
   before the link is returned.
 - **Honest limits.** 2 MB file cap, relative-path resource references are detected
@@ -83,7 +89,7 @@ Verify standalone behavior first with the built-in probe page:
 ## Development
 
 ```bash
-node test/local-test.mjs   # 25 tests: auth, upload, read-back, manifest, errors, delete
+node test/local-test.mjs   # 35 tests: auth, upload, read-back, manifest, errors, delete
 ```
 
 The test harness mocks KV and exercises both workers end to end with no Cloudflare
@@ -99,7 +105,8 @@ account needed.
 | `/a/:id` (upload) | DELETE | cookie | Deletes app (link then returns 410) |
 | `/a/:id` (apps) | GET | – | Serves the app with injected PWA meta |
 | `/a/:id/manifest.json` | GET | – | Web app manifest (`display: standalone`) |
-| `/a/:id/icon.png` | GET | – | 180×180 touch icon |
+| `/a/:id/icon.png` | GET | – | 180×180 touch icon (custom if uploaded) |
+| `/a/:id/icon-512.png` | GET | – | 512×512 manifest icon (custom uploads only) |
 | `/probe` | GET | – | Standalone behavior probe page |
 | `/healthz` | GET | – | JSON health check (both workers) |
 
@@ -119,7 +126,7 @@ bug reports. Deleted links return 410, unknown links 404, storage failures 503.
 ## Roadmap
 
 - Per-app subdomain isolation (custom domain + wildcard routes)
-- Custom name/icon upload, same-link updates with version display
+- Custom name upload, same-link updates with version display
 - Offline support via service worker, larger files / multi-file ZIP sites
 - Optional private links (per-app password)
 
