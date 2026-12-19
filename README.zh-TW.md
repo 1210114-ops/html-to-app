@@ -29,7 +29,7 @@
 ## 測試
 
 ```bash
-node test/local-test.mjs   # 25 項，不需 Cloudflare 帳號
+node test/local-test.mjs   # 35 項，不需 Cloudflare 帳號
 ```
 
 ## 安全提醒
