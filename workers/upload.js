@@ -122,7 +122,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.6.1", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.7.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -242,7 +242,7 @@ export default {
         return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
       }
 
-      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download)?$/);
+      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version)?$/);
       if (proj) {
         const [, id, sub] = proj;
         const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
@@ -277,6 +277,21 @@ export default {
           if (typeof body.title === "string" && body.title.trim())
             m.title = body.title.trim().slice(0, 120);
           if (typeof body.disabled === "boolean") m.disabled = body.disabled;
+          if (body.expiresAt === null) m.expiresAt = null;
+          else if (typeof body.expiresAt === "string") {
+            if (isNaN(Date.parse(body.expiresAt)))
+              return err("VALIDATE", "到期時間格式錯誤", 400, rid);
+            m.expiresAt = new Date(body.expiresAt).toISOString();
+          }
+          if (Array.isArray(body.tags))
+            m.tags = [...new Set(body.tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
+          if (typeof body.pinned === "boolean") m.pinned = body.pinned;
+          if (body.retention != null) {
+            const r = Number(body.retention);
+            if (!Number.isInteger(r) || r < 1 || r > 100)
+              return err("VALIDATE", "保留版本數須為 1–100", 400, rid);
+            m.retention = r;
+          }
           m.rev = (m.rev || 1) + 1;
           m.updatedAt = new Date().toISOString();
           await saveMeta(env, m);
@@ -287,6 +302,22 @@ export default {
         if (!sub && req.method === "DELETE") {
           await deleteProject(env, auth.principal, meta);
           return json({ ok: true, id, deleted: true });
+        }
+        if (sub === "/pin-version" && req.method === "POST") {
+          const body = await readJson(req);
+          const m = await ensureMigrated(env, meta);
+          const v = Number(body.version);
+          if (!m.versions.some((x) => x.v === v))
+            return err("VALIDATE", "版本不存在", 404, rid);
+          const set = new Set(m.pinnedVersions || []);
+          if (body.pinned) set.add(v); else set.delete(v);
+          m.pinnedVersions = [...set].sort((a, b) => a - b);
+          m.rev = (m.rev || 1) + 1;
+          m.updatedAt = new Date().toISOString();
+          await saveMeta(env, m);
+          await audit(env, auth.principal.username, "project.pin-version",
+            { id, version: v, pinned: !!body.pinned });
+          return json({ ok: true, pinnedVersions: m.pinnedVersions });
         }
         if (sub === "/rollback" && req.method === "POST") {
           const body = await readJson(req);

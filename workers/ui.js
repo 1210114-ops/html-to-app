@@ -52,6 +52,7 @@ button.danger{color:var(--danger)}button.small{padding:8px 12px;font-size:13px;b
 .proj .grow .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .proj .actions{flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap}.proj .title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:rgba(255,255,255,.06)}
+.badge.tag{background:rgba(62,207,142,.18);color:#3ECF8E}
 .badge.off{color:var(--warn);border-color:rgba(255,179,64,.55)}
 nav.tabs{position:fixed;left:14px;right:14px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:20;display:flex;gap:4px;padding:7px;border-radius:999px;
 background:var(--glass-strong);border:1px solid var(--line);box-shadow:var(--hi),var(--shadow);
@@ -224,15 +225,29 @@ async function renderProjects() {
   app.replaceChildren(el("p", "muted", "載入中…"));
   try { projects = (await api("/api/projects")).projects; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
-  const search = el("input"); search.placeholder = "🔍 搜尋專案名稱或擁有者";
+  const search = el("input"); search.placeholder = "🔍 搜尋名稱、擁有者或標籤";
+  const sortSel = el("select");
+  for (const [v, t] of [["updated", "最近更新"], ["title", "名稱"], ["size", "大小"], ["created", "建立時間"]]) {
+    const o = el("option", "", "排序：" + t); o.value = v; sortSel.append(o);
+  }
   const list = el("div");
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const rows = projects.filter((p) => !q || p.title.toLowerCase().includes(q) || (p.owner || "").toLowerCase().includes(q));
+    let rows = projects.filter((p) => !q || p.title.toLowerCase().includes(q)
+      || (p.owner || "").toLowerCase().includes(q)
+      || (p.tags || []).some((t) => t.toLowerCase().includes(q)));
+    const key = sortSel.value;
+    rows = [...rows].sort((a, b) => {
+      if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+      if (key === "title") return a.title.localeCompare(b.title, "zh-Hant");
+      if (key === "size") return (b.size || 0) - (a.size || 0);
+      if (key === "created") return (b.createdAt || "").localeCompare(a.createdAt || "");
+      return (b.updatedAt || "").localeCompare(a.updatedAt || "");
+    });
     list.replaceChildren(...(rows.length ? rows.map(projectCard) : [el("div", "card", "尚無專案，點右下 ＋ 上傳第一個 HTML。")]));
   };
-  search.oninput = draw;
-  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), search, list);
+  search.oninput = draw; sortSel.onchange = draw;
+  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), search, sortSel, list);
   draw();
 }
 function projectCard(p) {
@@ -240,8 +255,11 @@ function projectCard(p) {
   const img = el("img"); img.src = p.iconUrl; img.alt = "";
   const grow = el("div", "grow");
   const titleRow = el("div", "row");
-  titleRow.append(el("span", "title", p.title));
+  titleRow.append(el("span", "title", (p.pinned ? "📌 " : "") + p.title));
   if (p.disabled) titleRow.append(el("span", "badge off", "已停用"));
+  if (p.expired) titleRow.append(el("span", "badge off", "已到期"));
+  else if (p.expiresAt) titleRow.append(el("span", "badge", "到期 " + fmtTime(p.expiresAt)));
+  for (const t of p.tags || []) titleRow.append(el("span", "badge tag", t));
   grow.append(titleRow, el("div", "muted",
     "v" + p.currentVersion + " · " + fmtBytes(p.size) + " · " + (p.owner || "舊專案") + " · " + fmtTime(p.updatedAt)));
   const actions = el("div", "actions");
@@ -250,7 +268,11 @@ function projectCard(p) {
   const detail = btn("版本", "small", () => renderDetail(p));
   const dl = btn("下載 HTML", "small", () => { location.href = "/api/projects/" + p.id + "/download"; });
   const qrBtn = btn("QR Code", "small", () => showQr(p));
-  actions.append(open, copy, dl, qrBtn, detail);
+  const pinBtn = btn(p.pinned ? "取消釘選" : "釘選", "small", async () => {
+    try { await apiJson("/api/projects/" + p.id, "PATCH", { pinned: !p.pinned, expectedRev: p.rev }); renderProjects(); }
+    catch (e) { alert(e.message); }
+  });
+  actions.append(open, copy, dl, qrBtn, pinBtn, detail);
   card.append(img, grow, actions);
   return card;
 }
@@ -298,12 +320,41 @@ async function renderDetail(p) {
     }), errBox, row);
 
   const tl = el("div", "card");
-  tl.append(el("h2", "", "版本歷史（保留最近 10 版）"));
+  const settings = el("div", "card");
+  settings.append(el("h2", "", "專案設定"));
+  const expInput = el("input"); expInput.type = "datetime-local";
+  if (proj.expiresAt) {
+    const d = new Date(proj.expiresAt);
+    expInput.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+  const tagInput = el("input"); tagInput.value = (proj.tags || []).join(", ");
+  tagInput.placeholder = "標籤，逗號分隔（最多 10 個）";
+  const retInput = el("input"); retInput.type = "number";
+  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 10;
+  settings.append(
+    el("label", "", "連結到期時間（留空 = 永不到期；到期後內容回 410）"), expInput,
+    el("label", "", "標籤"), tagInput,
+    el("label", "", "保留版本數（1–100，釘選與目前版本永遠保留）"), retInput,
+    btn("儲存設定", "primary", async () => {
+      try {
+        await apiJson("/api/projects/" + proj.id, "PATCH", {
+          expiresAt: expInput.value ? new Date(expInput.value).toISOString() : null,
+          tags: tagInput.value.split(",").map((t) => t.trim()).filter(Boolean),
+          retention: Number(retInput.value), expectedRev: proj.rev,
+        });
+        renderDetail(proj);
+      } catch (e) { errBox.textContent = e.message; }
+    }));
+  tl.append(el("h2", "", "版本歷史（保留最近 " + (proj.retention || 10) + " 版，釘選不修剪）"));
   const timeline = el("div", "timeline");
   for (const v of [...d.versions].reverse()) {
     const row = el("div", "ver" + (v.current ? " current" : ""));
-    row.append(el("div", "", "v" + v.v + (v.current ? "（目前版本）" : "") + (v.note ? " · " + v.note : "")),
+    row.append(el("div", "", "v" + v.v + (v.current ? "（目前版本）" : "") + (v.pinned ? " 📌" : "") + (v.note ? " · " + v.note : "")),
       el("div", "muted", fmtTime(v.createdAt) + " · " + fmtBytes(v.size) + " · " + (v.by || "-") + " · sha " + (v.sha256 || "").slice(0, 8)));
+    row.append(btn(v.pinned ? "取消釘選" : "釘選此版", "small", async () => {
+      try { await apiJson("/api/projects/" + proj.id + "/pin-version", "POST", { version: v.v, pinned: !v.pinned }); renderDetail(proj); }
+      catch (e) { errBox.textContent = e.message; }
+    }));
     if (!v.current) row.append(btn("回滾到此版", "small", async () => {
       if (!confirm("回滾到 v" + v.v + "？連結不變，內容換回該版。")) return;
       try { await apiJson("/api/projects/" + proj.id + "/rollback", "POST", { version: v.v, expectedRev: proj.rev }); renderDetail(proj); }
@@ -312,7 +363,7 @@ async function renderDetail(p) {
     timeline.append(row);
   }
   tl.append(timeline);
-  app.replaceChildren(head, tl);
+  app.replaceChildren(head, settings, tl);
 }
 
 // ---------- 上傳 ----------
@@ -328,6 +379,9 @@ async function renderUpload(target) {
   }));
   if (target) select.value = target.id;
   const file = el("input"); file.type = "file"; file.accept = ".html,.htm,text/html";
+  const paste = el("textarea"); paste.rows = 10;
+  paste.placeholder = "或直接貼上 HTML 程式碼（貼上後優先使用貼上內容）";
+  paste.style.fontFamily = "ui-monospace, monospace"; paste.style.fontSize = "13px";
   const title = el("input"); title.placeholder = "自訂名稱（選填，留空用 <title>）";
   const note = el("input"); note.placeholder = "版本備註（選填）";
   const icon = el("input"); icon.type = "file"; icon.accept = "image/*";
@@ -359,11 +413,14 @@ async function renderUpload(target) {
   icon.onchange = refreshIcon; bg.onchange = refreshIcon;
   const go = btn(target ? "上傳新版" : "上傳並產生連結", "primary", async () => {
     errBox.textContent = ""; out.replaceChildren();
-    if (!file.files[0]) { errBox.textContent = "請先選擇 HTML 檔案"; return; }
+    const pasted = paste.value.trim();
+    if (!pasted && !file.files[0]) { errBox.textContent = "請選擇 HTML 檔案或貼上程式碼"; return; }
     go.disabled = true; go.textContent = "上傳中…";
     try {
       const fd = new FormData();
-      fd.append("file", file.files[0]);
+      fd.append("file", pasted
+        ? new File([paste.value], "pasted.html", { type: "text/html" })
+        : file.files[0]);
       if (select.value) {
         fd.append("projectId", select.value);
         fd.append("expectedRev", select.selectedOptions[0].dataset.rev || "");
@@ -382,6 +439,7 @@ async function renderUpload(target) {
   });
   card.append(el("label", "", "目標"), select,
     el("label", "", "HTML 檔案（上限 2MB）"), file,
+    el("label", "", "貼上程式碼"), paste,
     el("label", "", "名稱"), title,
     el("label", "", "版本備註"), note,
     el("label", "", "自訂圖標（選填，更新時留空沿用舊圖標）"), icon,

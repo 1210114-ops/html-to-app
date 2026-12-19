@@ -178,6 +178,8 @@ var apps_default = {
       const metaRaw = await env.APPS_KV.get(`meta:${id}`);
       if (!metaRaw) return err("VALIDATE", "\u9023\u7D50\u4E0D\u5B58\u5728", 404, rid);
       const meta = JSON.parse(metaRaw);
+      if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt))
+        return err("VALIDATE", "\u9023\u7D50\u5DF2\u5230\u671F", 410, rid);
       if (meta.deleted) return err("VALIDATE", "\u9023\u7D50\u5DF2\u522A\u9664", 410, rid);
       if (meta.disabled) return err("VALIDATE", "\u9023\u7D50\u5DF2\u505C\u7528", 410, rid);
       const cur = meta.versions ? meta.versions.find((v) => v.v === meta.currentVersion) : null;

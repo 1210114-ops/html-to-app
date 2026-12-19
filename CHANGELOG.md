@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0 — 2026-12-19
+
+- Paste-code upload: paste HTML directly instead of choosing a file.
+- Adjustable version retention (1-100) and pinned versions that pruning
+  never deletes (current version is always kept too).
+- Expiring links: optional per-project expiry; content returns 410 after
+  expiry, extendable/clearable in project settings.
+- Project tags, pin-to-top, and list sorting (updated/title/size/created);
+  search matches tags too.
+- Tests: 144 passing.
+
 ## 1.6.1 — 2026-12-19
 
 - QR Code sharing: per-project QR button (list + detail) generating the QR

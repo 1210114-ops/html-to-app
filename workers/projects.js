@@ -57,12 +57,19 @@ export function publicMeta(meta, appsOrigin) {
     currentVersion: m.currentVersion, versionCount: m.versions.length,
     size: cur ? cur.size : m.size, rev: m.rev || 1,
     disabled: !!m.disabled, deleted: !!m.deleted,
+    expiresAt: m.expiresAt || null,
+    expired: !!(m.expiresAt && Date.now() > Date.parse(m.expiresAt)),
+    tags: m.tags || [], pinned: !!m.pinned,
+    retention: m.retention || MAX_VERSIONS,
+    pinnedVersions: m.pinnedVersions || [],
     createdAt: m.createdAt, updatedAt: m.updatedAt || m.createdAt,
     totalBytes: m.versions.reduce((s, v) => s + (v.size || 0) + (v.iconBytes || 0), 0),
   };
 }
 export const publicVersions = (meta) =>
-  normalizeMeta(meta).versions.map((v) => ({ ...v, current: v.v === meta.currentVersion }));
+  normalizeMeta(meta).versions.map((v) => ({ ...v,
+    current: v.v === meta.currentVersion,
+    pinned: (meta.pinnedVersions || []).includes(v.v) }));
 
 async function writeVersionBlobs(env, id, v, html, icons) {
   await env.APPS_KV.put(`html:${id}:v${v}`, html);
@@ -81,10 +88,14 @@ async function mirrorLegacy(env, id, html, icons) {
 }
 
 async function pruneVersions(env, meta) {
-  while (meta.versions.length > MAX_VERSIONS) {
-    const idx = meta.versions.findIndex((v) => v.v !== meta.currentVersion);
-    if (idx === -1) break;
-    const [old] = meta.versions.splice(idx, 1);
+  const retention = Math.max(1, Math.min(100, meta.retention || MAX_VERSIONS));
+  const pinnedSet = new Set(meta.pinnedVersions || []);
+  const sorted = [...meta.versions].sort((a, b) => a.v - b.v);
+  const keepSet = new Set(sorted
+    .filter((v) => v.v === meta.currentVersion || pinnedSet.has(v.v)).map((v) => v.v));
+  for (const v of sorted.slice(-retention)) keepSet.add(v.v);
+  for (const old of sorted.filter((v) => !keepSet.has(v.v))) {
+    meta.versions = meta.versions.filter((v) => v.v !== old.v);
     await env.APPS_KV.delete(`html:${meta.id}:v${old.v}`);
     if (old.iconVersion === old.v &&
         !meta.versions.some((v) => v.iconVersion === old.v)) {

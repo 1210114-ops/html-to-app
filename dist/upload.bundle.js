@@ -307,12 +307,22 @@ function publicMeta(meta, appsOrigin2) {
     rev: m.rev || 1,
     disabled: !!m.disabled,
     deleted: !!m.deleted,
+    expiresAt: m.expiresAt || null,
+    expired: !!(m.expiresAt && Date.now() > Date.parse(m.expiresAt)),
+    tags: m.tags || [],
+    pinned: !!m.pinned,
+    retention: m.retention || MAX_VERSIONS,
+    pinnedVersions: m.pinnedVersions || [],
     createdAt: m.createdAt,
     updatedAt: m.updatedAt || m.createdAt,
     totalBytes: m.versions.reduce((s, v) => s + (v.size || 0) + (v.iconBytes || 0), 0)
   };
 }
-var publicVersions = (meta) => normalizeMeta(meta).versions.map((v) => ({ ...v, current: v.v === meta.currentVersion }));
+var publicVersions = (meta) => normalizeMeta(meta).versions.map((v) => ({
+  ...v,
+  current: v.v === meta.currentVersion,
+  pinned: (meta.pinnedVersions || []).includes(v.v)
+}));
 async function writeVersionBlobs(env, id, v, html, icons) {
   await env.APPS_KV.put(`html:${id}:v${v}`, html);
   if (icons) {
@@ -328,10 +338,13 @@ async function mirrorLegacy(env, id, html, icons) {
   }
 }
 async function pruneVersions(env, meta) {
-  while (meta.versions.length > MAX_VERSIONS) {
-    const idx = meta.versions.findIndex((v) => v.v !== meta.currentVersion);
-    if (idx === -1) break;
-    const [old] = meta.versions.splice(idx, 1);
+  const retention = Math.max(1, Math.min(100, meta.retention || MAX_VERSIONS));
+  const pinnedSet = new Set(meta.pinnedVersions || []);
+  const sorted = [...meta.versions].sort((a, b) => a.v - b.v);
+  const keepSet = new Set(sorted.filter((v) => v.v === meta.currentVersion || pinnedSet.has(v.v)).map((v) => v.v));
+  for (const v of sorted.slice(-retention)) keepSet.add(v.v);
+  for (const old of sorted.filter((v) => !keepSet.has(v.v))) {
+    meta.versions = meta.versions.filter((v) => v.v !== old.v);
     await env.APPS_KV.delete(`html:${meta.id}:v${old.v}`);
     if (old.iconVersion === old.v && !meta.versions.some((v) => v.iconVersion === old.v)) {
       await env.APPS_KV.delete(`icon180:${meta.id}:v${old.v}`);
@@ -569,6 +582,7 @@ button.danger{color:var(--danger)}button.small{padding:8px 12px;font-size:13px;b
 .proj .grow .muted{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .proj .actions{flex:1 1 100%;display:flex;gap:8px;flex-wrap:wrap}.proj .title{font-weight:600;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);background:rgba(255,255,255,.06)}
+.badge.tag{background:rgba(62,207,142,.18);color:#3ECF8E}
 .badge.off{color:var(--warn);border-color:rgba(255,179,64,.55)}
 nav.tabs{position:fixed;left:14px;right:14px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:20;display:flex;gap:4px;padding:7px;border-radius:999px;
 background:var(--glass-strong);border:1px solid var(--line);box-shadow:var(--hi),var(--shadow);
@@ -741,15 +755,29 @@ async function renderProjects() {
   app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
   try { projects = (await api("/api/projects")).projects; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
-  const search = el("input"); search.placeholder = "\u{1F50D} \u641C\u5C0B\u5C08\u6848\u540D\u7A31\u6216\u64C1\u6709\u8005";
+  const search = el("input"); search.placeholder = "\u{1F50D} \u641C\u5C0B\u540D\u7A31\u3001\u64C1\u6709\u8005\u6216\u6A19\u7C64";
+  const sortSel = el("select");
+  for (const [v, t] of [["updated", "\u6700\u8FD1\u66F4\u65B0"], ["title", "\u540D\u7A31"], ["size", "\u5927\u5C0F"], ["created", "\u5EFA\u7ACB\u6642\u9593"]]) {
+    const o = el("option", "", "\u6392\u5E8F\uFF1A" + t); o.value = v; sortSel.append(o);
+  }
   const list = el("div");
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const rows = projects.filter((p) => !q || p.title.toLowerCase().includes(q) || (p.owner || "").toLowerCase().includes(q));
+    let rows = projects.filter((p) => !q || p.title.toLowerCase().includes(q)
+      || (p.owner || "").toLowerCase().includes(q)
+      || (p.tags || []).some((t) => t.toLowerCase().includes(q)));
+    const key = sortSel.value;
+    rows = [...rows].sort((a, b) => {
+      if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+      if (key === "title") return a.title.localeCompare(b.title, "zh-Hant");
+      if (key === "size") return (b.size || 0) - (a.size || 0);
+      if (key === "created") return (b.createdAt || "").localeCompare(a.createdAt || "");
+      return (b.updatedAt || "").localeCompare(a.updatedAt || "");
+    });
     list.replaceChildren(...(rows.length ? rows.map(projectCard) : [el("div", "card", "\u5C1A\u7121\u5C08\u6848\uFF0C\u9EDE\u53F3\u4E0B \uFF0B \u4E0A\u50B3\u7B2C\u4E00\u500B HTML\u3002")]));
   };
-  search.oninput = draw;
-  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), search, list);
+  search.oninput = draw; sortSel.onchange = draw;
+  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), search, sortSel, list);
   draw();
 }
 function projectCard(p) {
@@ -757,8 +785,11 @@ function projectCard(p) {
   const img = el("img"); img.src = p.iconUrl; img.alt = "";
   const grow = el("div", "grow");
   const titleRow = el("div", "row");
-  titleRow.append(el("span", "title", p.title));
+  titleRow.append(el("span", "title", (p.pinned ? "\u{1F4CC} " : "") + p.title));
   if (p.disabled) titleRow.append(el("span", "badge off", "\u5DF2\u505C\u7528"));
+  if (p.expired) titleRow.append(el("span", "badge off", "\u5DF2\u5230\u671F"));
+  else if (p.expiresAt) titleRow.append(el("span", "badge", "\u5230\u671F " + fmtTime(p.expiresAt)));
+  for (const t of p.tags || []) titleRow.append(el("span", "badge tag", t));
   grow.append(titleRow, el("div", "muted",
     "v" + p.currentVersion + " \xB7 " + fmtBytes(p.size) + " \xB7 " + (p.owner || "\u820A\u5C08\u6848") + " \xB7 " + fmtTime(p.updatedAt)));
   const actions = el("div", "actions");
@@ -767,7 +798,11 @@ function projectCard(p) {
   const detail = btn("\u7248\u672C", "small", () => renderDetail(p));
   const dl = btn("\u4E0B\u8F09 HTML", "small", () => { location.href = "/api/projects/" + p.id + "/download"; });
   const qrBtn = btn("QR Code", "small", () => showQr(p));
-  actions.append(open, copy, dl, qrBtn, detail);
+  const pinBtn = btn(p.pinned ? "\u53D6\u6D88\u91D8\u9078" : "\u91D8\u9078", "small", async () => {
+    try { await apiJson("/api/projects/" + p.id, "PATCH", { pinned: !p.pinned, expectedRev: p.rev }); renderProjects(); }
+    catch (e) { alert(e.message); }
+  });
+  actions.append(open, copy, dl, qrBtn, pinBtn, detail);
   card.append(img, grow, actions);
   return card;
 }
@@ -815,12 +850,41 @@ async function renderDetail(p) {
     }), errBox, row);
 
   const tl = el("div", "card");
-  tl.append(el("h2", "", "\u7248\u672C\u6B77\u53F2\uFF08\u4FDD\u7559\u6700\u8FD1 10 \u7248\uFF09"));
+  const settings = el("div", "card");
+  settings.append(el("h2", "", "\u5C08\u6848\u8A2D\u5B9A"));
+  const expInput = el("input"); expInput.type = "datetime-local";
+  if (proj.expiresAt) {
+    const d = new Date(proj.expiresAt);
+    expInput.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  }
+  const tagInput = el("input"); tagInput.value = (proj.tags || []).join(", ");
+  tagInput.placeholder = "\u6A19\u7C64\uFF0C\u9017\u865F\u5206\u9694\uFF08\u6700\u591A 10 \u500B\uFF09";
+  const retInput = el("input"); retInput.type = "number";
+  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 10;
+  settings.append(
+    el("label", "", "\u9023\u7D50\u5230\u671F\u6642\u9593\uFF08\u7559\u7A7A = \u6C38\u4E0D\u5230\u671F\uFF1B\u5230\u671F\u5F8C\u5167\u5BB9\u56DE 410\uFF09"), expInput,
+    el("label", "", "\u6A19\u7C64"), tagInput,
+    el("label", "", "\u4FDD\u7559\u7248\u672C\u6578\uFF081\u2013100\uFF0C\u91D8\u9078\u8207\u76EE\u524D\u7248\u672C\u6C38\u9060\u4FDD\u7559\uFF09"), retInput,
+    btn("\u5132\u5B58\u8A2D\u5B9A", "primary", async () => {
+      try {
+        await apiJson("/api/projects/" + proj.id, "PATCH", {
+          expiresAt: expInput.value ? new Date(expInput.value).toISOString() : null,
+          tags: tagInput.value.split(",").map((t) => t.trim()).filter(Boolean),
+          retention: Number(retInput.value), expectedRev: proj.rev,
+        });
+        renderDetail(proj);
+      } catch (e) { errBox.textContent = e.message; }
+    }));
+  tl.append(el("h2", "", "\u7248\u672C\u6B77\u53F2\uFF08\u4FDD\u7559\u6700\u8FD1 " + (proj.retention || 10) + " \u7248\uFF0C\u91D8\u9078\u4E0D\u4FEE\u526A\uFF09"));
   const timeline = el("div", "timeline");
   for (const v of [...d.versions].reverse()) {
     const row = el("div", "ver" + (v.current ? " current" : ""));
-    row.append(el("div", "", "v" + v.v + (v.current ? "\uFF08\u76EE\u524D\u7248\u672C\uFF09" : "") + (v.note ? " \xB7 " + v.note : "")),
+    row.append(el("div", "", "v" + v.v + (v.current ? "\uFF08\u76EE\u524D\u7248\u672C\uFF09" : "") + (v.pinned ? " \u{1F4CC}" : "") + (v.note ? " \xB7 " + v.note : "")),
       el("div", "muted", fmtTime(v.createdAt) + " \xB7 " + fmtBytes(v.size) + " \xB7 " + (v.by || "-") + " \xB7 sha " + (v.sha256 || "").slice(0, 8)));
+    row.append(btn(v.pinned ? "\u53D6\u6D88\u91D8\u9078" : "\u91D8\u9078\u6B64\u7248", "small", async () => {
+      try { await apiJson("/api/projects/" + proj.id + "/pin-version", "POST", { version: v.v, pinned: !v.pinned }); renderDetail(proj); }
+      catch (e) { errBox.textContent = e.message; }
+    }));
     if (!v.current) row.append(btn("\u56DE\u6EFE\u5230\u6B64\u7248", "small", async () => {
       if (!confirm("\u56DE\u6EFE\u5230 v" + v.v + "\uFF1F\u9023\u7D50\u4E0D\u8B8A\uFF0C\u5167\u5BB9\u63DB\u56DE\u8A72\u7248\u3002")) return;
       try { await apiJson("/api/projects/" + proj.id + "/rollback", "POST", { version: v.v, expectedRev: proj.rev }); renderDetail(proj); }
@@ -829,7 +893,7 @@ async function renderDetail(p) {
     timeline.append(row);
   }
   tl.append(timeline);
-  app.replaceChildren(head, tl);
+  app.replaceChildren(head, settings, tl);
 }
 
 // ---------- \u4E0A\u50B3 ----------
@@ -845,6 +909,9 @@ async function renderUpload(target) {
   }));
   if (target) select.value = target.id;
   const file = el("input"); file.type = "file"; file.accept = ".html,.htm,text/html";
+  const paste = el("textarea"); paste.rows = 10;
+  paste.placeholder = "\u6216\u76F4\u63A5\u8CBC\u4E0A HTML \u7A0B\u5F0F\u78BC\uFF08\u8CBC\u4E0A\u5F8C\u512A\u5148\u4F7F\u7528\u8CBC\u4E0A\u5167\u5BB9\uFF09";
+  paste.style.fontFamily = "ui-monospace, monospace"; paste.style.fontSize = "13px";
   const title = el("input"); title.placeholder = "\u81EA\u8A02\u540D\u7A31\uFF08\u9078\u586B\uFF0C\u7559\u7A7A\u7528 <title>\uFF09";
   const note = el("input"); note.placeholder = "\u7248\u672C\u5099\u8A3B\uFF08\u9078\u586B\uFF09";
   const icon = el("input"); icon.type = "file"; icon.accept = "image/*";
@@ -876,11 +943,14 @@ async function renderUpload(target) {
   icon.onchange = refreshIcon; bg.onchange = refreshIcon;
   const go = btn(target ? "\u4E0A\u50B3\u65B0\u7248" : "\u4E0A\u50B3\u4E26\u7522\u751F\u9023\u7D50", "primary", async () => {
     errBox.textContent = ""; out.replaceChildren();
-    if (!file.files[0]) { errBox.textContent = "\u8ACB\u5148\u9078\u64C7 HTML \u6A94\u6848"; return; }
+    const pasted = paste.value.trim();
+    if (!pasted && !file.files[0]) { errBox.textContent = "\u8ACB\u9078\u64C7 HTML \u6A94\u6848\u6216\u8CBC\u4E0A\u7A0B\u5F0F\u78BC"; return; }
     go.disabled = true; go.textContent = "\u4E0A\u50B3\u4E2D\u2026";
     try {
       const fd = new FormData();
-      fd.append("file", file.files[0]);
+      fd.append("file", pasted
+        ? new File([paste.value], "pasted.html", { type: "text/html" })
+        : file.files[0]);
       if (select.value) {
         fd.append("projectId", select.value);
         fd.append("expectedRev", select.selectedOptions[0].dataset.rev || "");
@@ -899,6 +969,7 @@ async function renderUpload(target) {
   });
   card.append(el("label", "", "\u76EE\u6A19"), select,
     el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 2MB\uFF09"), file,
+    el("label", "", "\u8CBC\u4E0A\u7A0B\u5F0F\u78BC"), paste,
     el("label", "", "\u540D\u7A31"), title,
     el("label", "", "\u7248\u672C\u5099\u8A3B"), note,
     el("label", "", "\u81EA\u8A02\u5716\u6A19\uFF08\u9078\u586B\uFF0C\u66F4\u65B0\u6642\u7559\u7A7A\u6CBF\u7528\u820A\u5716\u6A19\uFF09"), icon,
@@ -1593,7 +1664,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.6.1", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.7.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -1724,7 +1795,7 @@ var upload_default = {
         if (auth.response) return auth.response;
         return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
       }
-      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download)?$/);
+      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version)?$/);
       if (proj) {
         const [, id, sub] = proj;
         const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
@@ -1764,6 +1835,21 @@ var upload_default = {
           if (typeof body.title === "string" && body.title.trim())
             m.title = body.title.trim().slice(0, 120);
           if (typeof body.disabled === "boolean") m.disabled = body.disabled;
+          if (body.expiresAt === null) m.expiresAt = null;
+          else if (typeof body.expiresAt === "string") {
+            if (isNaN(Date.parse(body.expiresAt)))
+              return err("VALIDATE", "\u5230\u671F\u6642\u9593\u683C\u5F0F\u932F\u8AA4", 400, rid);
+            m.expiresAt = new Date(body.expiresAt).toISOString();
+          }
+          if (Array.isArray(body.tags))
+            m.tags = [...new Set(body.tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
+          if (typeof body.pinned === "boolean") m.pinned = body.pinned;
+          if (body.retention != null) {
+            const r = Number(body.retention);
+            if (!Number.isInteger(r) || r < 1 || r > 100)
+              return err("VALIDATE", "\u4FDD\u7559\u7248\u672C\u6578\u9808\u70BA 1\u2013100", 400, rid);
+            m.retention = r;
+          }
           m.rev = (m.rev || 1) + 1;
           m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
           await saveMeta(env, m);
@@ -1778,6 +1864,27 @@ var upload_default = {
         if (!sub && req.method === "DELETE") {
           await deleteProject(env, auth.principal, meta);
           return json({ ok: true, id, deleted: true });
+        }
+        if (sub === "/pin-version" && req.method === "POST") {
+          const body = await readJson(req);
+          const m = await ensureMigrated(env, meta);
+          const v = Number(body.version);
+          if (!m.versions.some((x) => x.v === v))
+            return err("VALIDATE", "\u7248\u672C\u4E0D\u5B58\u5728", 404, rid);
+          const set = new Set(m.pinnedVersions || []);
+          if (body.pinned) set.add(v);
+          else set.delete(v);
+          m.pinnedVersions = [...set].sort((a, b) => a - b);
+          m.rev = (m.rev || 1) + 1;
+          m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          await saveMeta(env, m);
+          await audit(
+            env,
+            auth.principal.username,
+            "project.pin-version",
+            { id, version: v, pinned: !!body.pinned }
+          );
+          return json({ ok: true, pinnedVersions: m.pinnedVersions });
         }
         if (sub === "/rollback" && req.method === "POST") {
           const body = await readJson(req);

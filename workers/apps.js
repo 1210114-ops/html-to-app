@@ -82,6 +82,8 @@ export default {
       const metaRaw = await env.APPS_KV.get(`meta:${id}`);
       if (!metaRaw) return err("VALIDATE", "連結不存在", 404, rid);
       const meta = JSON.parse(metaRaw);
+      if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt))
+        return err("VALIDATE", "連結已到期", 410, rid);
       if (meta.deleted) return err("VALIDATE", "連結已刪除", 410, rid);
       if (meta.disabled) return err("VALIDATE", "連結已停用", 410, rid);
       const cur = meta.versions ? meta.versions.find((v) => v.v === meta.currentVersion) : null;

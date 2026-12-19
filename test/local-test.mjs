@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.6.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.7.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -432,6 +432,37 @@ check("download own project HTML", dlRes.status === 200
 check("download IDOR blocked", [401, 403].includes((await get(`/api/projects/${pid}/download`, carolCookie2)).status));
 check("project card mobile layout CSS", pageText.includes(".proj .actions{flex:1 1 100%") && pageText.includes("flex-wrap:wrap"));
 check("download button in project list UI", pageText.includes("下載 HTML"));
+
+
+// --- 1.7.0: expiry / tags / pin / retention / pin-version / paste UI ---
+check("paste-code upload UI", pageText.includes("貼上程式碼"));
+const patchReq = (path, body, cookie) => upload.fetch(new Request("https://u" + path, {
+  method: "PATCH", headers: { ...H, "content-type": "application/json", cookie },
+  body: JSON.stringify(body),
+}), env);
+const patch170 = async (body) => {
+  const cur = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project;
+  return patchReq(`/api/projects/${pid}`, { ...body, expectedRev: cur.rev }, aliceCookie3);
+};
+let r170 = await patch170({ tags: ["<script>x</script>", "工具"], pinned: true, retention: 3 });
+check("patch tags/pinned/retention", r170.status === 200
+  && (await r170.clone().json()).project.tags.includes("工具"));
+check("retention validation", (await patch170({ retention: 0 })).status === 400);
+await patch170({ expiresAt: new Date(Date.now() - 60000).toISOString() });
+check("expired content 410", (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 410);
+await patch170({ expiresAt: null });
+check("expiry cleared content 200", (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
+// pin v1, shrink retention to 2, publish more versions -> v1 survives
+const oldestV = Math.min(...(await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).versions.map((v) => v.v));
+await post(`/api/projects/${pid}/pin-version`, { version: oldestV, pinned: true }, aliceCookie3);
+await patch170({ retention: 2 });
+for (let i = 0; i < 4; i++) {
+  const cur = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project;
+  await uploadFile(aliceCookie3, htmlFile("T", "pin-test-" + i), { projectId: pid, expectedRev: String(cur.rev) });
+}
+const afterPin = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
+check("pinned version survives pruning", afterPin.versions.some((v) => v.v === oldestV && v.pinned)
+  && afterPin.versions.length <= 4);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
