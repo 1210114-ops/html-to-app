@@ -778,6 +778,8 @@ box-shadow:var(--hi),0 14px 34px rgba(56,118,255,.5);-webkit-backdrop-filter:blu
 .gauge{height:12px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.4)}
 .gauge>div{height:100%;background:linear-gradient(90deg,var(--accent),#9CC4FF);border-radius:999px}
 .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.card{overflow-wrap:anywhere;word-break:break-word}
+.card canvas{max-width:100%;height:auto;display:block}
 .stat{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.04));border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:var(--hi)}
 .stat b{font-size:22px;display:block}
 .timeline{border-left:2px solid var(--line);margin-left:8px;padding-left:18px}
@@ -1590,12 +1592,14 @@ async function dashboardCard() {
         + "% \xB7 \u5EF6\u9072 " + d.modules.api.latency),
       el("p", "muted", "\u{1F465} \u4F7F\u7528\uFF1ADAU\u2248" + d.modules.usage.dauApprox + "\uFF08" + d.modules.usage.note + "\uFF09"
         + " \xB7 \u{1F916} Agent \u767C\u5E03 " + d.modules.agent.publishes
-        + " \xB7 token \u52D5\u4F5C " + JSON.stringify(d.modules.agent.tokenActions)),
+        + " \xB7 token \u52D5\u4F5C " + Object.values(d.modules.agent.tokenActions).reduce((a, b) => a + b, 0) + " \u6B21"),
       el("p", "muted", "\u{1F501} \u7248\u672C\uFF1A\u767C\u5E03 " + d.modules.versions.publishes + " \xB7 \u56DE\u6EFE " + d.modules.versions.rollbacks
         + " \xB7 \u5931\u6557 " + d.modules.versions.failures),
-      el("p", "muted", "\u{1F6E1}\uFE0F \u5B89\u5168\uFF1A\u767B\u5165\u5931\u6557 " + JSON.stringify(d.modules.security.loginFail)),
+      el("p", "muted", "\u{1F6E1}\uFE0F \u5B89\u5168\uFF1A\u767B\u5165\u5931\u6557 " + (Object.entries(d.modules.security.loginFail)
+        .map(([u, n]) => u + "\xD7" + n).join("\u3001") || "\u7121")),
       el("p", "muted", "\u{1F4BE} \u5099\u4EFD\u4E2D\u5FC3\uFF1A\u4E0A\u6B21\u7CFB\u7D71\u5099\u4EFD " + (d.modules.backup.last
-        ? JSON.stringify(d.modules.backup.last) : "\u7121\u7D00\u9304\uFF08\u624B\u52D5\u532F\u51FA\uFF0C\u81EA\u52D5\u6392\u7A0B\u672A\u555F\u7528\uFF09")),
+        ? fmtTime(d.modules.backup.last.at || d.modules.backup.last.exportedAt)
+        : "\u7121\u7D00\u9304\uFF08\u624B\u52D5\u532F\u51FA\uFF0C\u81EA\u52D5\u6392\u7A0B\u672A\u555F\u7528\uFF09")),
       el("p", "muted", d.notice
         ? "\u{1F4E2} \u767B\u5165\u901A\u77E5\uFF1A" + (d.notice.enabled ? "\u555F\u7528" : "\u505C\u7528")
           + " \xB7 \u5DF2\u8B80 " + d.notice.read + "/" + d.notice.total

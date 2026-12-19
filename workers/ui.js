@@ -71,6 +71,8 @@ box-shadow:var(--hi),0 14px 34px rgba(56,118,255,.5);-webkit-backdrop-filter:blu
 .gauge{height:12px;border-radius:999px;background:rgba(255,255,255,.1);overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.4)}
 .gauge>div{height:100%;background:linear-gradient(90deg,var(--accent),#9CC4FF);border-radius:999px}
 .stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.card{overflow-wrap:anywhere;word-break:break-word}
+.card canvas{max-width:100%;height:auto;display:block}
 .stat{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.04));border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:var(--hi)}
 .stat b{font-size:22px;display:block}
 .timeline{border-left:2px solid var(--line);margin-left:8px;padding-left:18px}
@@ -883,12 +885,14 @@ async function dashboardCard() {
         + "% · 延遲 " + d.modules.api.latency),
       el("p", "muted", "👥 使用：DAU≈" + d.modules.usage.dauApprox + "（" + d.modules.usage.note + "）"
         + " · 🤖 Agent 發布 " + d.modules.agent.publishes
-        + " · token 動作 " + JSON.stringify(d.modules.agent.tokenActions)),
+        + " · token 動作 " + Object.values(d.modules.agent.tokenActions).reduce((a, b) => a + b, 0) + " 次"),
       el("p", "muted", "🔁 版本：發布 " + d.modules.versions.publishes + " · 回滾 " + d.modules.versions.rollbacks
         + " · 失敗 " + d.modules.versions.failures),
-      el("p", "muted", "🛡️ 安全：登入失敗 " + JSON.stringify(d.modules.security.loginFail)),
+      el("p", "muted", "🛡️ 安全：登入失敗 " + (Object.entries(d.modules.security.loginFail)
+        .map(([u, n]) => u + "×" + n).join("、") || "無")),
       el("p", "muted", "💾 備份中心：上次系統備份 " + (d.modules.backup.last
-        ? JSON.stringify(d.modules.backup.last) : "無紀錄（手動匯出，自動排程未啟用）")),
+        ? fmtTime(d.modules.backup.last.at || d.modules.backup.last.exportedAt)
+        : "無紀錄（手動匯出，自動排程未啟用）")),
       el("p", "muted", d.notice
         ? "📢 登入通知：" + (d.notice.enabled ? "啟用" : "停用")
           + " · 已讀 " + d.notice.read + "/" + d.notice.total
