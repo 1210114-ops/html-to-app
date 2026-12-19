@@ -37,12 +37,16 @@ Key design decisions:
   different origins *and* different sites (public suffix list), so cookies,
   localStorage, and service workers are fully isolated. The content worker has no
   write endpoints at all.
-- **Owner-only upload.** Password login sets an `HttpOnly; Secure; SameSite=Strict`
-  host-only cookie. The password is a Worker secret, never in code or localStorage.
+- **Accounts + admin dashboard.** Admin-created accounts only (no registration),
+  PBKDF2+pepper password hashing, revocable sessions, login rate limiting, CSRF
+  protection, admin/user roles with per-project ownership, audit log, storage
+  usage overview. The first admin is created through a one-time setup gated by
+  the legacy upload password, which can then be disabled.
 - **Unguessable links.** App IDs are 128-bit random. No listing, no indexing.
-- **Immutable links.** Every upload creates a new link; updating means re-adding to
-  the home screen. This avoids the entire class of "I fixed it but see the old
-  version" cache bugs (HTTP cache, bfcache, manifest/icon capture).
+- **Version history, same-link updates.** Updating a project keeps its link (no
+  re-adding to the home screen): versioned blobs with an atomic meta pointer
+  switch, rollback to any of the last 10 versions, optimistic-lock conflict
+  detection. New uploads still get fresh unguessable 128-bit links.
 - **Serve-time meta injection.** The stored HTML is never modified. At serve time the
   content worker injects `apple-mobile-web-app-capable`, status-bar style, title,
   touch icon, and manifest link — and a viewport meta **only if the file doesn't
