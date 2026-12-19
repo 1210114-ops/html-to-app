@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.1.0 — 2026-12-19
+
+- Agent API tokens: Bearer auth bound to an account, scopes
+  (projects:read/write/rollback), SHA-256 hashed storage, expiry, revoke,
+  admin management UI; tokens cannot reach admin/delete endpoints.
+- POST /api/publish JSON endpoint with Idempotency-Key support.
+- UX: skeleton loading, pull-to-refresh, upload drag-and-drop with live
+  preview, expiring-project reminders, template library (blank/counter/todo).
+- Tests: 158 passing.
+
 ## 2.0.0 — 2026-12-19
 
 - Search upgrade: tag filter chips, clear button, result count, empty state.

@@ -181,7 +181,32 @@ async function legacyPasswordOk(env, password) {
 async function legacyCookie(env) {
   return `${LEGACY_COOKIE}=${await legacyToken(env)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`;
 }
+async function tokenPrincipal(req, env) {
+  const auth = req.headers.get("authorization") || "";
+  if (!auth.startsWith("Bearer hta_")) return null;
+  const token = auth.slice(7).trim();
+  const raw = await env.APPS_KV.get(`apitoken:${await sha256Hex(token)}`);
+  if (!raw) return null;
+  const rec = JSON.parse(raw);
+  if (rec.revoked) return null;
+  if (rec.expiresAt && Date.now() > Date.parse(rec.expiresAt)) return null;
+  const user = await getUser(env, rec.owner);
+  if (!user || user.disabled) return null;
+  if (!rec.lastUsedAt || Date.now() - Date.parse(rec.lastUsedAt) > 36e5) {
+    rec.lastUsedAt = (/* @__PURE__ */ new Date()).toISOString();
+    await env.APPS_KV.put(`apitoken:${await sha256Hex(token)}`, JSON.stringify(rec));
+  }
+  return {
+    username: rec.owner,
+    role: user.role,
+    legacy: false,
+    mustChangePassword: false,
+    token: { id: rec.id, name: rec.name, scopes: rec.scopes || [] }
+  };
+}
 async function principal(req, env) {
+  const tp = await tokenPrincipal(req, env);
+  if (tp) return tp;
   const token = cookieValue(req, SESSION_COOKIE);
   if (token) {
     const raw = await env.APPS_KV.get(`session:${await sha256Hex(token)}`);
@@ -219,7 +244,8 @@ function csrfOk(req) {
   return true;
 }
 async function requireAuth(req, env, rid, { role = null, mutation = false } = {}) {
-  if (mutation && !csrfOk(req))
+  const isBearer = (req.headers.get("authorization") || "").startsWith("Bearer ");
+  if (mutation && !isBearer && !csrfOk(req))
     return { response: err("CSRF", "\u7F3A\u5C11\u5B89\u5168\u6A19\u982D\u6216\u4F86\u6E90\u4E0D\u7B26", 403, rid) };
   const p = await principal(req, env);
   if (!p) return { response: err("AUTH", "\u672A\u767B\u5165\u6216\u767B\u5165\u5DF2\u5931\u6548", 401, rid) };
@@ -664,6 +690,14 @@ html[data-theme="light"] body{background:radial-gradient(60% 50% at 20% 10%,rgba
 html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(255,255,255,.8);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 12px 32px rgba(30,50,100,.14)}
 html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:rgba(255,255,255,.7);color:var(--text)}
 html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255,255,255,.55)}
+.skel-line{height:16px;border-radius:8px;margin:10px 0;background:linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.22),rgba(255,255,255,.08));background-size:200% 100%;animation:shimmer 1.2s infinite}
+.skel-line.w60{width:60%}.skel-line.w40{width:40%}.skel-line.w80{width:80%}
+@keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+.pull-hint{text-align:center;transition:transform .15s}
+.preview{width:100%;height:320px;border:1px solid var(--line);border-radius:16px;background:#fff;margin:10px 0}
+.dragging{outline:2px dashed var(--accent);outline-offset:-8px}
+.token-out{word-break:break-all;font-family:ui-monospace,monospace;background:rgba(255,179,64,.15);padding:12px;border-radius:12px}
+@media (prefers-reduced-motion:reduce){.skel-line{animation:none}}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -805,7 +839,7 @@ async function renderLogin(status) {
 
 // ---------- \u5C08\u6848\u6E05\u55AE ----------
 async function renderProjects() {
-  app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+  app.replaceChildren(skeletonCards());
   try { projects = (await api("/api/projects")).projects; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const search = el("input"); search.placeholder = "\u{1F50D} \u641C\u5C0B\u540D\u7A31\u3001\u64C1\u6709\u8005\u6216\u6A19\u7C64";
@@ -850,7 +884,17 @@ async function renderProjects() {
   });
   search.oninput = draw; sortSel.onchange = draw;
   drawChips();
-  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), search, chipRow, sortSel, clearBtn, resultInfo, list);
+  const soon = projects.filter((p) => p.expiresAt && !p.expired
+    && Date.parse(p.expiresAt) - Date.now() < 7 * 86400000);
+  const expiredList = projects.filter((p) => p.expired);
+  const notices = [];
+  if (expiredList.length) notices.push(el("div", "banner",
+    "\u23F0 " + expiredList.length + " \u500B\u5C08\u6848\u9023\u7D50\u5DF2\u5230\u671F\uFF1A" + expiredList.map((p) => p.title).join("\u3001")));
+  if (soon.length) notices.push(el("div", "banner",
+    "\u23F0 " + soon.length + " \u500B\u5C08\u6848\u5C07\u5728 7 \u5929\u5167\u5230\u671F\uFF1A" + soon.map((p) => p.title).join("\u3001")));
+  const pullHint = el("p", "muted pull-hint", "\u2193 \u4E0B\u62C9\u91CD\u65B0\u6574\u7406");
+  app.replaceChildren(el("h2", "", "\u5C08\u6848\uFF08" + projects.length + "\uFF09"), ...notices, pullHint, search, chipRow, sortSel, clearBtn, resultInfo, list);
+  attachPullRefresh(pullHint, () => renderProjects());
   draw();
 }
 function projectCard(p) {
@@ -887,7 +931,7 @@ function projectCard(p) {
 
 // ---------- \u5C08\u6848\u8A73\u60C5 / \u7248\u672C ----------
 async function renderDetail(p) {
-  app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+  app.replaceChildren(skeletonCards());
   let d;
   try { d = await api("/api/projects/" + p.id); }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
@@ -1047,9 +1091,37 @@ async function renderUpload(target) {
     } catch (e) { errBox.textContent = e.message; }
     go.disabled = false; go.textContent = target ? "\u4E0A\u50B3\u65B0\u7248" : "\u4E0A\u50B3\u4E26\u7522\u751F\u9023\u7D50";
   });
-  card.append(el("label", "", "\u76EE\u6A19"), select,
+  const templates = [
+    ["\u7A7A\u767D\u9801", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u6211\u7684 App</title><style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px}</style></head><body><h1>\u6211\u7684 App</h1><p>\u958B\u59CB\u7DE8\u8F2F\u2026</p></body></html>"],
+    ["\u8A08\u6578\u5668", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u8A08\u6578\u5668</title><style>body{font-family:-apple-system,sans-serif;text-align:center;padding:40px}button{font-size:20px;padding:14px 28px;border-radius:14px;border:0;background:#4C8DFF;color:#fff}#n{font-size:64px}</style></head><body><div id='n'>0</div><button onclick='n.textContent=++c'>+1</button><script>let c=0<\/script></body></html>"],
+    ["\u5F85\u8FA6\u6E05\u55AE", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>\u5F85\u8FA6\u6E05\u55AE</title><style>body{font-family:-apple-system,sans-serif;padding:24px}input{font-size:17px;padding:10px;width:70%}button{font-size:17px;padding:10px}li{margin:10px 0;font-size:18px}</style></head><body><h1>\u5F85\u8FA6\u6E05\u55AE</h1><input id='t' placeholder='\u65B0\u589E\u4E8B\u9805'><button onclick='add()'>\u52A0\u5165</button><ul id='l'></ul><script>function add(){if(!t.value)return;const li=document.createElement('li');li.textContent=t.value;li.onclick=()=>li.remove();l.append(li);t.value=''}<\/script></body></html>"],
+  ];
+  const tplRow = el("div", "row");
+  tplRow.append(el("span", "muted", "\u7BC4\u672C\uFF1A"),
+    ...templates.map(([name, code]) => btn(name, "small", () => {
+      paste.value = code;
+      if (!title.value) title.value = name;
+      refreshPreview();
+    })));
+  const preview = el("iframe", "preview");
+  preview.setAttribute("sandbox", "allow-scripts");
+  preview.hidden = true;
+  const refreshPreview = () => {
+    const code = paste.value.trim();
+    preview.hidden = !code;
+    if (code) preview.srcdoc = paste.value;
+  };
+  paste.oninput = refreshPreview;
+  card.ondragover = (e) => { e.preventDefault(); card.classList.add("dragging"); };
+  card.ondragleave = () => card.classList.remove("dragging");
+  card.ondrop = async (e) => {
+    e.preventDefault(); card.classList.remove("dragging");
+    const f = e.dataTransfer.files[0];
+    if (f) { paste.value = await f.text(); refreshPreview(); }
+  };
+  card.append(el("label", "", "\u76EE\u6A19"), select, tplRow,
     el("label", "", "HTML \u6A94\u6848\uFF08\u4E0A\u9650 2MB\uFF09"), file,
-    el("label", "", "\u8CBC\u4E0A\u7A0B\u5F0F\u78BC"), paste,
+    el("label", "", "\u8CBC\u4E0A\u7A0B\u5F0F\u78BC\uFF08\u6216\u62D6\u653E HTML \u6A94\u5230\u6B64\u9801\uFF09"), paste, preview,
     el("label", "", "\u540D\u7A31"), title,
     el("label", "", "\u7248\u672C\u5099\u8A3B"), note,
     el("label", "", "\u81EA\u8A02\u5716\u6A19\uFF08\u9078\u586B\uFF0C\u66F4\u65B0\u6642\u7559\u7A7A\u6CBF\u7528\u820A\u5716\u6A19\uFF09"), icon,
@@ -1059,7 +1131,7 @@ async function renderUpload(target) {
 
 // ---------- \u7E3D\u89BD ----------
 async function renderOverview() {
-  app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+  app.replaceChildren(skeletonCards());
   let s, audit;
   try {
     s = (await api("/api/admin/stats")).stats;
@@ -1095,7 +1167,7 @@ async function renderOverview() {
 
 // ---------- \u5E33\u865F\u7BA1\u7406 ----------
 async function renderAccounts() {
-  app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+  app.replaceChildren(skeletonCards());
   let users;
   try { users = (await api("/api/admin/users")).users; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
@@ -1152,7 +1224,51 @@ async function renderAccounts() {
       }));
     list.append(row, actions, el("hr"));
   }
-  app.replaceChildren(create, list);
+  app.replaceChildren(create, list, await tokenCard());
+}
+
+async function tokenCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "Agent API Token"));
+  let tokens = [];
+  try { tokens = (await api("/api/admin/tokens")).tokens; } catch (e) {
+    card.append(el("p", "err", e.message)); return card;
+  }
+  for (const t of tokens) {
+    const row = el("div", "row");
+    row.append(el("span", "", t.name + " \xB7 " + t.prefix + "\u2026 \xB7 " + t.owner
+      + " \xB7 " + t.scopes.join(",") + (t.revoked ? " \xB7 \u5DF2\u64A4\u92B7" : "")
+      + (t.expiresAt ? " \xB7 \u5230\u671F " + fmtTime(t.expiresAt) : " \xB7 \u6C38\u4E0D\u5230\u671F")));
+    if (!t.revoked) row.append(btn("\u64A4\u92B7", "small danger", async () => {
+      if (!confirm("\u64A4\u92B7 token\u300C" + t.name + "\u300D\uFF1F")) return;
+      await api("/api/admin/tokens/" + t.id, { method: "DELETE" });
+      showTab("accounts");
+    }));
+    card.append(row);
+  }
+  const nameI = el("input"); nameI.placeholder = "token \u540D\u7A31\uFF08\u5982 Agent\uFF09";
+  const ownerI = el("input"); ownerI.placeholder = "\u7D81\u5B9A\u5E33\u865F\uFF08\u5982 Agent\uFF09";
+  const scopeBoxes = ["projects:read", "projects:write", "projects:rollback"].map((sc) => {
+    const label = el("label", "row");
+    const box = el("input"); box.type = "checkbox"; box.checked = true; box.value = sc;
+    label.append(box, el("span", "", sc));
+    return { label, box };
+  });
+  const out = el("div");
+  card.append(el("h3", "", "\u5EFA\u7ACB token"), nameI, ownerI,
+    ...scopeBoxes.map((x) => x.label),
+    btn("\u5EFA\u7ACB\uFF08\u660E\u6587\u53EA\u986F\u793A\u4E00\u6B21\uFF09", "primary", async () => {
+      try {
+        const d = await apiJson("/api/admin/tokens", "POST", {
+          name: nameI.value || "token", owner: ownerI.value || undefined,
+          scopes: scopeBoxes.filter((x) => x.box.checked).map((x) => x.box.value),
+          expiresDays: 90,
+        });
+        out.replaceChildren(el("p", "err", "\u8ACB\u7ACB\u5373\u4FDD\u5B58\uFF0C\u95DC\u9589\u5F8C\u4E0D\u518D\u986F\u793A\uFF1A"),
+          el("p", "token-out", d.token));
+      } catch (e) { out.replaceChildren(el("p", "err", e.message)); }
+    }), out);
+  return card;
 }
 
 // ---------- \u8A2D\u5B9A ----------
@@ -1302,7 +1418,7 @@ function showQr(p) {
 
 // ---------- \u5099\u4EFD\u7A7A\u9593 ----------
 async function renderBackups() {
-  app.replaceChildren(el("p", "muted", "\u8F09\u5165\u4E2D\u2026"));
+  app.replaceChildren(skeletonCards());
   let d;
   try { d = await api("/api/backups"); }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
@@ -1732,6 +1848,83 @@ function pageResponse(env) {
   });
 }
 var readJson = (req) => req.json().catch(() => ({}));
+var TOKEN_SCOPES = ["projects:read", "projects:write", "projects:rollback"];
+function tokenScopeOk(principal2, scope) {
+  return !principal2.token || principal2.token.scopes.includes(scope);
+}
+async function handlePublish(req, env, rid) {
+  const auth = await requireAuth(req, env, rid, { mutation: true });
+  if (auth.response) return auth.response;
+  const p = auth.principal;
+  if (!tokenScopeOk(p, "projects:write"))
+    return err("FORBIDDEN", "token \u7F3A\u5C11 projects:write scope", 403, rid);
+  const idemKey = req.headers.get("idempotency-key");
+  if (idemKey && p.token) {
+    const prev = await env.APPS_KV.get(`idem:${p.token.id}:${idemKey}`);
+    if (prev) return json(JSON.parse(prev));
+  }
+  const body = await readJson(req);
+  const html = typeof body.html === "string" ? body.html : "";
+  if (!html) return err("VALIDATE", "\u7F3A\u5C11 html", 400, rid);
+  const size = new TextEncoder().encode(html).length;
+  if (size > MAX_BYTES) return err("VALIDATE", "\u6A94\u6848\u8D85\u904E 2MB \u4E0A\u9650", 413, rid);
+  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
+    return err("VALIDATE", "\u5167\u5BB9\u4E0D\u50CF HTML \u6587\u4EF6", 400, rid);
+  try {
+    let meta;
+    if (body.projectId) {
+      const existing = await getMeta(env, String(body.projectId));
+      if (!existing || existing.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
+      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "\u7121\u6B0A\u66F4\u65B0\u6B64\u5C08\u6848", 403, rid);
+      meta = await publishVersion(env, p, {
+        id: existing.id,
+        existingMeta: existing,
+        html,
+        fileSize: size,
+        fileName: "publish.html",
+        title: body.title || null,
+        note: body.note || "",
+        icons: null,
+        expectedRev: body.expectedRev ?? null
+      });
+    } else {
+      meta = await publishVersion(env, p, {
+        id: newAppId(),
+        existingMeta: null,
+        html,
+        fileSize: size,
+        fileName: "publish.html",
+        title: body.title || null,
+        note: body.note || "",
+        icons: null
+      });
+    }
+    const out = {
+      ok: true,
+      id: meta.id,
+      title: meta.title,
+      version: meta.currentVersion,
+      rev: meta.rev,
+      url: `${appsOrigin(env)}/a/${meta.id}`
+    };
+    if (idemKey && p.token)
+      await env.APPS_KV.put(
+        `idem:${p.token.id}:${idemKey}`,
+        JSON.stringify(out),
+        { expirationTtl: 86400 }
+      );
+    await audit(
+      env,
+      p.token ? `token:${p.token.name}` : p.username,
+      "project.publish",
+      { id: meta.id, version: meta.currentVersion }
+    );
+    return json(out);
+  } catch (e) {
+    if (e.code === "CONFLICT") return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u66F4\u65B0", 409, rid);
+    throw e;
+  }
+}
 async function handleUpload(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
   if (auth.response) return auth.response;
@@ -1833,7 +2026,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.0.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "2.1.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -1959,6 +2152,7 @@ var upload_default = {
         await audit(env, user.username, "account.change-password", {});
         return json({ ok: true }, 200, { "set-cookie": await createSession(env, user) });
       }
+      if (path === "/api/publish" && req.method === "POST") return handlePublish(req, env, rid);
       if (path === "/upload" && req.method === "POST") return handleUpload(req, env, rid);
       if (path === "/api/projects" && req.method === "GET") {
         const auth = await requireAuth(req, env, rid);
@@ -1974,6 +2168,11 @@ var upload_default = {
         if (!meta || meta.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
         if (!canAccessProject(auth.principal, meta))
           return err("FORBIDDEN", "\u7121\u6B0A\u5B58\u53D6\u6B64\u5C08\u6848", 403, rid);
+        if (auth.principal.token) {
+          const tp = auth.principal;
+          const allowed = !sub && req.method === "GET" && tokenScopeOk(tp, "projects:read") || sub === "/rollback" && req.method === "POST" && tokenScopeOk(tp, "projects:rollback");
+          if (!allowed) return err("FORBIDDEN", "token scope \u4E0D\u8DB3", 403, rid);
+        }
         if (!sub && req.method === "GET") {
           const migrated = await ensureMigrated(env, meta);
           return json({
@@ -2177,6 +2376,77 @@ var upload_default = {
         );
         if (auth.response) return auth.response;
         const p = auth.principal;
+        if (p.token) return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u7BA1\u7406\u7AEF\u9EDE", 403, rid);
+        if (path === "/api/admin/tokens" && req.method === "GET") {
+          const idxRaw = await env.APPS_KV.get("apitokens:index");
+          const ids = idxRaw ? JSON.parse(idxRaw) : [];
+          const tokens = [];
+          for (const hash of ids) {
+            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+            if (!raw) continue;
+            const r = JSON.parse(raw);
+            tokens.push({
+              id: r.id,
+              name: r.name,
+              prefix: r.prefix,
+              owner: r.owner,
+              scopes: r.scopes,
+              createdAt: r.createdAt,
+              expiresAt: r.expiresAt,
+              lastUsedAt: r.lastUsedAt,
+              revoked: !!r.revoked
+            });
+          }
+          return json({ ok: true, tokens });
+        }
+        if (path === "/api/admin/tokens" && req.method === "POST") {
+          const body = await readJson(req);
+          const owner = String(body.owner || p.username);
+          if (!await getUser(env, owner))
+            return err("VALIDATE", "owner \u5E33\u865F\u4E0D\u5B58\u5728", 400, rid);
+          const scopes = (Array.isArray(body.scopes) ? body.scopes : []).filter((x) => TOKEN_SCOPES.includes(x));
+          if (!scopes.length) return err("VALIDATE", "\u81F3\u5C11\u9078\u4E00\u500B scope", 400, rid);
+          const days = body.expiresDays == null ? 90 : Number(body.expiresDays);
+          const bytes = crypto.getRandomValues(new Uint8Array(32));
+          const token = "hta_" + btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+          const hash = await sha256Hex(token);
+          const rec = {
+            id: crypto.randomUUID(),
+            name: String(body.name || "token").slice(0, 40),
+            prefix: token.slice(0, 12),
+            owner,
+            scopes,
+            createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+            createdBy: p.username,
+            expiresAt: days > 0 ? new Date(Date.now() + days * 864e5).toISOString() : null,
+            lastUsedAt: null,
+            revoked: false
+          };
+          await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(rec));
+          const idxRaw = await env.APPS_KV.get("apitokens:index");
+          const ids = idxRaw ? JSON.parse(idxRaw) : [];
+          ids.push(hash);
+          await env.APPS_KV.put("apitokens:index", JSON.stringify(ids));
+          await audit(env, p.username, "token.create", { name: rec.name, owner, scopes });
+          return json({ ok: true, token, record: { ...rec } });
+        }
+        const tokenDel = path.match(/^\/api\/admin\/tokens\/([A-Za-z0-9-]+)$/);
+        if (tokenDel && req.method === "DELETE") {
+          const idxRaw = await env.APPS_KV.get("apitokens:index");
+          const ids = idxRaw ? JSON.parse(idxRaw) : [];
+          for (const hash of ids) {
+            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+            if (!raw) continue;
+            const r = JSON.parse(raw);
+            if (r.id === tokenDel[1]) {
+              r.revoked = true;
+              await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(r));
+              await audit(env, p.username, "token.revoke", { name: r.name });
+              return json({ ok: true, revoked: r.id });
+            }
+          }
+          return err("VALIDATE", "token \u4E0D\u5B58\u5728", 404, rid);
+        }
         if (path === "/api/admin/maintenance" && req.method === "GET") {
           const freshCfg = await getMaintenance(env, true);
           return json({

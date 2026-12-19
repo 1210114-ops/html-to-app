@@ -1,5 +1,6 @@
 // Upload worker: the ONLY interactive surface (accounts, admin, uploads).
 // Different origin from the read-only apps worker.
+import { sha256Hex } from "./shared.js";
 import {
   MAX_BYTES, MAX_ICON_BYTES, validatePngIcon, json, err, newRequestId,
   newAppId, relativeRefWarnings,
@@ -42,6 +43,59 @@ function pageResponse(env) {
 }
 
 const readJson = (req) => req.json().catch(() => ({}));
+
+const TOKEN_SCOPES = ["projects:read", "projects:write", "projects:rollback"];
+function tokenScopeOk(principal, scope) {
+  return !principal.token || principal.token.scopes.includes(scope);
+}
+
+async function handlePublish(req, env, rid) {
+  const auth = await requireAuth(req, env, rid, { mutation: true });
+  if (auth.response) return auth.response;
+  const p = auth.principal;
+  if (!tokenScopeOk(p, "projects:write"))
+    return err("FORBIDDEN", "token 缺少 projects:write scope", 403, rid);
+  const idemKey = req.headers.get("idempotency-key");
+  if (idemKey && p.token) {
+    const prev = await env.APPS_KV.get(`idem:${p.token.id}:${idemKey}`);
+    if (prev) return json(JSON.parse(prev));
+  }
+  const body = await readJson(req);
+  const html = typeof body.html === "string" ? body.html : "";
+  if (!html) return err("VALIDATE", "缺少 html", 400, rid);
+  const size = new TextEncoder().encode(html).length;
+  if (size > MAX_BYTES) return err("VALIDATE", "檔案超過 2MB 上限", 413, rid);
+  if (!/<(!doctype|html|head|body)[\s>]/i.test(html))
+    return err("VALIDATE", "內容不像 HTML 文件", 400, rid);
+  try {
+    let meta;
+    if (body.projectId) {
+      const existing = await getMeta(env, String(body.projectId));
+      if (!existing || existing.deleted) return err("VALIDATE", "專案不存在", 404, rid);
+      if (!canAccessProject(p, existing)) return err("FORBIDDEN", "無權更新此專案", 403, rid);
+      meta = await publishVersion(env, p, { id: existing.id, existingMeta: existing,
+        html, fileSize: size, fileName: "publish.html",
+        title: body.title || null, note: body.note || "", icons: null,
+        expectedRev: body.expectedRev ?? null });
+    } else {
+      meta = await publishVersion(env, p, { id: newAppId(), existingMeta: null,
+        html, fileSize: size, fileName: "publish.html",
+        title: body.title || null, note: body.note || "", icons: null });
+    }
+    const out = { ok: true, id: meta.id, title: meta.title,
+      version: meta.currentVersion, rev: meta.rev,
+      url: `${appsOrigin(env)}/a/${meta.id}` };
+    if (idemKey && p.token)
+      await env.APPS_KV.put(`idem:${p.token.id}:${idemKey}`, JSON.stringify(out),
+        { expirationTtl: 86400 });
+    await audit(env, p.token ? `token:${p.token.name}` : p.username,
+      "project.publish", { id: meta.id, version: meta.currentVersion });
+    return json(out);
+  } catch (e) {
+    if (e.code === "CONFLICT") return err("CONFLICT", "專案已被更新", 409, rid);
+    throw e;
+  }
+}
 
 async function handleUpload(req, env, rid) {
   const auth = await requireAuth(req, env, rid, { mutation: true });
@@ -122,7 +176,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.0.0", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "2.1.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -235,6 +289,7 @@ export default {
         return json({ ok: true }, 200, { "set-cookie": await createSession(env, user) });
       }
 
+      if (path === "/api/publish" && req.method === "POST") return handlePublish(req, env, rid);
       if (path === "/upload" && req.method === "POST") return handleUpload(req, env, rid);
 
       if (path === "/api/projects" && req.method === "GET") {
@@ -252,6 +307,12 @@ export default {
         if (!meta || meta.deleted) return err("VALIDATE", "專案不存在", 404, rid);
         if (!canAccessProject(auth.principal, meta))
           return err("FORBIDDEN", "無權存取此專案", 403, rid);
+        if (auth.principal.token) {
+          const tp = auth.principal;
+          const allowed = (!sub && req.method === "GET" && tokenScopeOk(tp, "projects:read"))
+            || (sub === "/rollback" && req.method === "POST" && tokenScopeOk(tp, "projects:rollback"));
+          if (!allowed) return err("FORBIDDEN", "token scope 不足", 403, rid);
+        }
         if (!sub && req.method === "GET") {
           const migrated = await ensureMigrated(env, meta);
           return json({ ok: true, project: publicMeta(migrated, appsOrigin(env)),
@@ -416,6 +477,65 @@ export default {
           { role: "admin", mutation: req.method !== "GET" });
         if (auth.response) return auth.response;
         const p = auth.principal;
+        if (p.token) return err("FORBIDDEN", "API token 不可存取管理端點", 403, rid);
+
+        if (path === "/api/admin/tokens" && req.method === "GET") {
+          const idxRaw = await env.APPS_KV.get("apitokens:index");
+          const ids = idxRaw ? JSON.parse(idxRaw) : [];
+          const tokens = [];
+          for (const hash of ids) {
+            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+            if (!raw) continue;
+            const r = JSON.parse(raw);
+            tokens.push({ id: r.id, name: r.name, prefix: r.prefix, owner: r.owner,
+              scopes: r.scopes, createdAt: r.createdAt, expiresAt: r.expiresAt,
+              lastUsedAt: r.lastUsedAt, revoked: !!r.revoked });
+          }
+          return json({ ok: true, tokens });
+        }
+        if (path === "/api/admin/tokens" && req.method === "POST") {
+          const body = await readJson(req);
+          const owner = String(body.owner || p.username);
+          if (!(await getUser(env, owner)))
+            return err("VALIDATE", "owner 帳號不存在", 400, rid);
+          const scopes = (Array.isArray(body.scopes) ? body.scopes : [])
+            .filter((x) => TOKEN_SCOPES.includes(x));
+          if (!scopes.length) return err("VALIDATE", "至少選一個 scope", 400, rid);
+          const days = body.expiresDays == null ? 90 : Number(body.expiresDays);
+          const bytes = crypto.getRandomValues(new Uint8Array(32));
+          const token = "hta_" + btoa(String.fromCharCode(...bytes))
+            .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+          const hash = await sha256Hex(token);
+          const rec = { id: crypto.randomUUID(), name: String(body.name || "token").slice(0, 40),
+            prefix: token.slice(0, 12), owner, scopes,
+            createdAt: new Date().toISOString(), createdBy: p.username,
+            expiresAt: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null,
+            lastUsedAt: null, revoked: false };
+          await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(rec));
+          const idxRaw = await env.APPS_KV.get("apitokens:index");
+          const ids = idxRaw ? JSON.parse(idxRaw) : [];
+          ids.push(hash);
+          await env.APPS_KV.put("apitokens:index", JSON.stringify(ids));
+          await audit(env, p.username, "token.create", { name: rec.name, owner, scopes });
+          return json({ ok: true, token, record: { ...rec } });
+        }
+        const tokenDel = path.match(/^\/api\/admin\/tokens\/([A-Za-z0-9-]+)$/);
+        if (tokenDel && req.method === "DELETE") {
+          const idxRaw = await env.APPS_KV.get("apitokens:index");
+          const ids = idxRaw ? JSON.parse(idxRaw) : [];
+          for (const hash of ids) {
+            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+            if (!raw) continue;
+            const r = JSON.parse(raw);
+            if (r.id === tokenDel[1]) {
+              r.revoked = true;
+              await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(r));
+              await audit(env, p.username, "token.revoke", { name: r.name });
+              return json({ ok: true, revoked: r.id });
+            }
+          }
+          return err("VALIDATE", "token 不存在", 404, rid);
+        }
 
         if (path === "/api/admin/maintenance" && req.method === "GET") {
           const freshCfg = await getMaintenance(env, true);

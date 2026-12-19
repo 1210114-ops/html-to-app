@@ -113,6 +113,14 @@ html[data-theme="light"] body{background:radial-gradient(60% 50% at 20% 10%,rgba
 html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(255,255,255,.8);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 12px 32px rgba(30,50,100,.14)}
 html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:rgba(255,255,255,.7);color:var(--text)}
 html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255,255,255,.55)}
+.skel-line{height:16px;border-radius:8px;margin:10px 0;background:linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.22),rgba(255,255,255,.08));background-size:200% 100%;animation:shimmer 1.2s infinite}
+.skel-line.w60{width:60%}.skel-line.w40{width:40%}.skel-line.w80{width:80%}
+@keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+.pull-hint{text-align:center;transition:transform .15s}
+.preview{width:100%;height:320px;border:1px solid var(--line);border-radius:16px;background:#fff;margin:10px 0}
+.dragging{outline:2px dashed var(--accent);outline-offset:-8px}
+.token-out{word-break:break-all;font-family:ui-monospace,monospace;background:rgba(255,179,64,.15);padding:12px;border-radius:12px}
+@media (prefers-reduced-motion:reduce){.skel-line{animation:none}}
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
@@ -254,7 +262,7 @@ async function renderLogin(status) {
 
 // ---------- 專案清單 ----------
 async function renderProjects() {
-  app.replaceChildren(el("p", "muted", "載入中…"));
+  app.replaceChildren(skeletonCards());
   try { projects = (await api("/api/projects")).projects; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const search = el("input"); search.placeholder = "🔍 搜尋名稱、擁有者或標籤";
@@ -299,7 +307,17 @@ async function renderProjects() {
   });
   search.oninput = draw; sortSel.onchange = draw;
   drawChips();
-  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), search, chipRow, sortSel, clearBtn, resultInfo, list);
+  const soon = projects.filter((p) => p.expiresAt && !p.expired
+    && Date.parse(p.expiresAt) - Date.now() < 7 * 86400000);
+  const expiredList = projects.filter((p) => p.expired);
+  const notices = [];
+  if (expiredList.length) notices.push(el("div", "banner",
+    "⏰ " + expiredList.length + " 個專案連結已到期：" + expiredList.map((p) => p.title).join("、")));
+  if (soon.length) notices.push(el("div", "banner",
+    "⏰ " + soon.length + " 個專案將在 7 天內到期：" + soon.map((p) => p.title).join("、")));
+  const pullHint = el("p", "muted pull-hint", "↓ 下拉重新整理");
+  app.replaceChildren(el("h2", "", "專案（" + projects.length + "）"), ...notices, pullHint, search, chipRow, sortSel, clearBtn, resultInfo, list);
+  attachPullRefresh(pullHint, () => renderProjects());
   draw();
 }
 function projectCard(p) {
@@ -336,7 +354,7 @@ function projectCard(p) {
 
 // ---------- 專案詳情 / 版本 ----------
 async function renderDetail(p) {
-  app.replaceChildren(el("p", "muted", "載入中…"));
+  app.replaceChildren(skeletonCards());
   let d;
   try { d = await api("/api/projects/" + p.id); }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
@@ -496,9 +514,37 @@ async function renderUpload(target) {
     } catch (e) { errBox.textContent = e.message; }
     go.disabled = false; go.textContent = target ? "上傳新版" : "上傳並產生連結";
   });
-  card.append(el("label", "", "目標"), select,
+  const templates = [
+    ["空白頁", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>我的 App</title><style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px}</style></head><body><h1>我的 App</h1><p>開始編輯…</p></body></html>"],
+    ["計數器", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>計數器</title><style>body{font-family:-apple-system,sans-serif;text-align:center;padding:40px}button{font-size:20px;padding:14px 28px;border-radius:14px;border:0;background:#4C8DFF;color:#fff}#n{font-size:64px}</style></head><body><div id='n'>0</div><button onclick='n.textContent=++c'>+1</button><script>let c=0</script></body></html>"],
+    ["待辦清單", "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>待辦清單</title><style>body{font-family:-apple-system,sans-serif;padding:24px}input{font-size:17px;padding:10px;width:70%}button{font-size:17px;padding:10px}li{margin:10px 0;font-size:18px}</style></head><body><h1>待辦清單</h1><input id='t' placeholder='新增事項'><button onclick='add()'>加入</button><ul id='l'></ul><script>function add(){if(!t.value)return;const li=document.createElement('li');li.textContent=t.value;li.onclick=()=>li.remove();l.append(li);t.value=''}</script></body></html>"],
+  ];
+  const tplRow = el("div", "row");
+  tplRow.append(el("span", "muted", "範本："),
+    ...templates.map(([name, code]) => btn(name, "small", () => {
+      paste.value = code;
+      if (!title.value) title.value = name;
+      refreshPreview();
+    })));
+  const preview = el("iframe", "preview");
+  preview.setAttribute("sandbox", "allow-scripts");
+  preview.hidden = true;
+  const refreshPreview = () => {
+    const code = paste.value.trim();
+    preview.hidden = !code;
+    if (code) preview.srcdoc = paste.value;
+  };
+  paste.oninput = refreshPreview;
+  card.ondragover = (e) => { e.preventDefault(); card.classList.add("dragging"); };
+  card.ondragleave = () => card.classList.remove("dragging");
+  card.ondrop = async (e) => {
+    e.preventDefault(); card.classList.remove("dragging");
+    const f = e.dataTransfer.files[0];
+    if (f) { paste.value = await f.text(); refreshPreview(); }
+  };
+  card.append(el("label", "", "目標"), select, tplRow,
     el("label", "", "HTML 檔案（上限 2MB）"), file,
-    el("label", "", "貼上程式碼"), paste,
+    el("label", "", "貼上程式碼（或拖放 HTML 檔到此頁）"), paste, preview,
     el("label", "", "名稱"), title,
     el("label", "", "版本備註"), note,
     el("label", "", "自訂圖標（選填，更新時留空沿用舊圖標）"), icon,
@@ -508,7 +554,7 @@ async function renderUpload(target) {
 
 // ---------- 總覽 ----------
 async function renderOverview() {
-  app.replaceChildren(el("p", "muted", "載入中…"));
+  app.replaceChildren(skeletonCards());
   let s, audit;
   try {
     s = (await api("/api/admin/stats")).stats;
@@ -544,7 +590,7 @@ async function renderOverview() {
 
 // ---------- 帳號管理 ----------
 async function renderAccounts() {
-  app.replaceChildren(el("p", "muted", "載入中…"));
+  app.replaceChildren(skeletonCards());
   let users;
   try { users = (await api("/api/admin/users")).users; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
@@ -601,7 +647,51 @@ async function renderAccounts() {
       }));
     list.append(row, actions, el("hr"));
   }
-  app.replaceChildren(create, list);
+  app.replaceChildren(create, list, await tokenCard());
+}
+
+async function tokenCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "Agent API Token"));
+  let tokens = [];
+  try { tokens = (await api("/api/admin/tokens")).tokens; } catch (e) {
+    card.append(el("p", "err", e.message)); return card;
+  }
+  for (const t of tokens) {
+    const row = el("div", "row");
+    row.append(el("span", "", t.name + " · " + t.prefix + "… · " + t.owner
+      + " · " + t.scopes.join(",") + (t.revoked ? " · 已撤銷" : "")
+      + (t.expiresAt ? " · 到期 " + fmtTime(t.expiresAt) : " · 永不到期")));
+    if (!t.revoked) row.append(btn("撤銷", "small danger", async () => {
+      if (!confirm("撤銷 token「" + t.name + "」？")) return;
+      await api("/api/admin/tokens/" + t.id, { method: "DELETE" });
+      showTab("accounts");
+    }));
+    card.append(row);
+  }
+  const nameI = el("input"); nameI.placeholder = "token 名稱（如 Agent）";
+  const ownerI = el("input"); ownerI.placeholder = "綁定帳號（如 Agent）";
+  const scopeBoxes = ["projects:read", "projects:write", "projects:rollback"].map((sc) => {
+    const label = el("label", "row");
+    const box = el("input"); box.type = "checkbox"; box.checked = true; box.value = sc;
+    label.append(box, el("span", "", sc));
+    return { label, box };
+  });
+  const out = el("div");
+  card.append(el("h3", "", "建立 token"), nameI, ownerI,
+    ...scopeBoxes.map((x) => x.label),
+    btn("建立（明文只顯示一次）", "primary", async () => {
+      try {
+        const d = await apiJson("/api/admin/tokens", "POST", {
+          name: nameI.value || "token", owner: ownerI.value || undefined,
+          scopes: scopeBoxes.filter((x) => x.box.checked).map((x) => x.box.value),
+          expiresDays: 90,
+        });
+        out.replaceChildren(el("p", "err", "請立即保存，關閉後不再顯示："),
+          el("p", "token-out", d.token));
+      } catch (e) { out.replaceChildren(el("p", "err", e.message)); }
+    }), out);
+  return card;
 }
 
 // ---------- 設定 ----------
@@ -751,7 +841,7 @@ function showQr(p) {
 
 // ---------- 備份空間 ----------
 async function renderBackups() {
-  app.replaceChildren(el("p", "muted", "載入中…"));
+  app.replaceChildren(skeletonCards());
   let d;
   try { d = await api("/api/backups"); }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }

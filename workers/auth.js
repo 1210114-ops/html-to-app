@@ -131,7 +131,30 @@ export async function legacyCookie(env) {
 }
 
 // Resolve the authenticated principal: account session first, legacy cookie second.
+export async function tokenPrincipal(req, env) {
+  const auth = req.headers.get("authorization") || "";
+  if (!auth.startsWith("Bearer hta_")) return null;
+  const token = auth.slice(7).trim();
+  const raw = await env.APPS_KV.get(`apitoken:${await sha256Hex(token)}`);
+  if (!raw) return null;
+  const rec = JSON.parse(raw);
+  if (rec.revoked) return null;
+  if (rec.expiresAt && Date.now() > Date.parse(rec.expiresAt)) return null;
+  const user = await getUser(env, rec.owner);
+  if (!user || user.disabled) return null;
+  // Throttled lastUsedAt update (hourly).
+  if (!rec.lastUsedAt || Date.now() - Date.parse(rec.lastUsedAt) > 3600000) {
+    rec.lastUsedAt = new Date().toISOString();
+    await env.APPS_KV.put(`apitoken:${await sha256Hex(token)}`, JSON.stringify(rec));
+  }
+  return { username: rec.owner, role: user.role, legacy: false,
+    mustChangePassword: false,
+    token: { id: rec.id, name: rec.name, scopes: rec.scopes || [] } };
+}
+
 export async function principal(req, env) {
+  const tp = await tokenPrincipal(req, env);
+  if (tp) return tp;
   const token = cookieValue(req, SESSION_COOKIE);
   if (token) {
     const raw = await env.APPS_KV.get(`session:${await sha256Hex(token)}`);
@@ -167,7 +190,8 @@ export function csrfOk(req) {
 
 // Returns { principal } or { response } (ready-to-return error).
 export async function requireAuth(req, env, rid, { role = null, mutation = false } = {}) {
-  if (mutation && !csrfOk(req))
+  const isBearer = (req.headers.get("authorization") || "").startsWith("Bearer ");
+  if (mutation && !isBearer && !csrfOk(req))
     return { response: err("CSRF", "缺少安全標頭或來源不符", 403, rid) };
   const p = await principal(req, env);
   if (!p) return { response: err("AUTH", "未登入或登入已失效", 401, rid) };

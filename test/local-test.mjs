@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v2.0.0).
+// Local test harness: mock KV, exercise both workers end to end (v2.1.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -492,6 +492,38 @@ check("edge cache populated", cacheStore.size >= 1);
 const cachedRes = await apps.fetch(new Request(`https://a/a/${pid}`), env, ctx190);
 check("edge cache serves 200", cachedRes.status === 200);
 delete globalThis.caches;
+
+
+// --- 2.1.0: API token + publish + UX ---
+check("UX 2.1 UI present", pageText.includes("skeletonCards") && pageText.includes("範本")
+  && pageText.includes("Agent API Token"));
+const tokRes = await post("/api/admin/tokens",
+  { name: "Agent", owner: "alice", scopes: ["projects:read", "projects:write", "projects:rollback"], expiresDays: 90 },
+  adminCookie);
+const tokData = await tokRes.json();
+check("token created", tokRes.status === 200 && tokData.token.startsWith("hta_"));
+const bearer = { authorization: "Bearer " + tokData.token };
+const pub = await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...bearer, "idempotency-key": "k1" },
+  body: JSON.stringify({ html: "<html><head><title>AgentPub</title></head><body>x</body></html>" }),
+}), env);
+const pubData = await pub.json();
+check("token publish", pub.status === 200 && !!pubData.id);
+const pub2 = await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...bearer, "idempotency-key": "k1" },
+  body: JSON.stringify({ html: "<html><head><title>Other</title></head><body>y</body></html>" }),
+}), env);
+check("publish idempotent", (await pub2.json()).id === pubData.id);
+check("token blocked from admin", (await upload.fetch(new Request("https://u/api/admin/stats",
+  { headers: bearer }), env)).status === 403);
+check("token blocked from delete", (await upload.fetch(new Request(`https://u/api/projects/${pubData.id}`,
+  { method: "DELETE", headers: bearer }), env)).status === 403);
+await upload.fetch(new Request(`https://u/api/admin/tokens/${tokData.record.id}`,
+  { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env);
+check("revoked token rejected", (await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...bearer },
+  body: JSON.stringify({ html: "<html><body>x</body></html>" }),
+}), env)).status === 401);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
