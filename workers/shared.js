@@ -1,6 +1,26 @@
 // Shared helpers for upload + apps workers.
 export const MAX_BYTES = 10 * 1024 * 1024; // KV value cap is 25MiB; 10MB leaves headroom
 export const MAX_ICON_BYTES = 512 * 1024;
+export const INJECT_VERSION = 2; // bump when injectMeta output changes (cache key)
+
+// Paginated KV key listing (cursor); never silently truncates at 1000.
+export async function listAllKeys(env, prefix = "") {
+  const names = [];
+  let cursor;
+  for (;;) {
+    const page = await env.APPS_KV.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
+    for (const k of page.keys) names.push(k.name);
+    if (page.list_complete || !page.cursor) break;
+    cursor = page.cursor;
+  }
+  return names;
+}
+
+// Shared title/note normalization for publish + upload paths.
+export const normalizeTitle = (t) =>
+  typeof t === "string" && t.trim() ? t.trim().slice(0, 120) : null;
+export const normalizeNote = (n) =>
+  typeof n === "string" ? n.trim().slice(0, 500) : "";
 
 // Validate a PNG icon without decoding: magic bytes + IHDR dimensions.
 export function validatePngIcon(bytes, size) {
@@ -59,7 +79,7 @@ export function relativeRefWarnings(html) {
 }
 
 export function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 // Inject PWA meta into uploaded HTML without altering its own content otherwise.
@@ -83,6 +103,7 @@ export function injectMeta(html, { id, title }) {
 }
 
 export function manifestFor(id, title, hasIcon = false) {
+  title = String(title ?? "Web App");
   return {
     name: title,
     short_name: title.slice(0, 12),

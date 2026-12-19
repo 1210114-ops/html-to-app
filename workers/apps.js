@@ -1,5 +1,6 @@
 // Apps worker: read-only. Serves uploaded HTML as top-level pages. No write APIs, no cookies.
-import { json, err, newRequestId, injectMeta, manifestFor } from "./shared.js";
+import { json, err, newRequestId, injectMeta, manifestFor, INJECT_VERSION, sha256Hex } from "./shared.js";
+import { blobKeyFor, iconKeyFor, currentVersion } from "./projects.js";
 import { ICON_PNG_B64 } from "./icon.js";
 import { getMaintenance, maintenanceActive, retryAfterSeconds } from "./maintenance.js";
 
@@ -30,7 +31,7 @@ const PROBE = `<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="探針頁">
 <link rel="apple-touch-icon" href="/probe/icon.png">
 <link rel="manifest" href="/probe/manifest.json">
-<style>body{font-family:-apple-system,sans-serif;margin:0;padding:24px;background:#111;color:#eee;line-height:1.8}
+<style>:root{--sat:env(safe-area-inset-top)}body{font-family:-apple-system,sans-serif;margin:0;padding:24px;background:#111;color:#eee;line-height:1.8}
 button{font-size:17px;padding:12px 20px;border-radius:10px;border:none;background:#0a84ff;color:#fff}</style></head>
 <body><h2>Standalone 探針頁</h2><div id="info"></div>
 <button id="tap">點我計數</button> <span id="count"></span>
@@ -43,11 +44,11 @@ document.getElementById('info').innerHTML=
  'standalone (navigator): '+navigator.standalone+'<br>'+
  'display-mode standalone: '+matchMedia('(display-mode: standalone)').matches+'<br>'+
  'viewport: '+innerWidth+'x'+innerHeight+'<br>'+
- 'safe-area top: '+getComputedStyle(document.documentElement).getPropertyValue('--sat')+'<br>'+
+ 'safe-area top: '+getComputedStyle(document.body).getPropertyValue('--sat')+'<br>'+
  'online: '+navigator.onLine+'<br>UA: '+navigator.userAgent;
 </script></body></html>`;
 
-const ICON_HEADERS = { "content-type": "image/png", "cache-control": "public, max-age=86400",
+const ICON_HEADERS = { "content-type": "image/png", "cache-control": "no-cache",
   "x-content-type-options": "nosniff", "content-security-policy": "sandbox" };
 function iconResponse() {
   const bytes = Uint8Array.from(atob(ICON_PNG_B64), (c) => c.charCodeAt(0));
@@ -67,11 +68,15 @@ async function flushOpens(env) {
   for (const [id, n] of batch) {
     try {
       const raw = await env.APPS_KV.get(`stats:${id}`);
-      const cur = raw ? JSON.parse(raw) : { opens: 0, lastOpenAt: null };
+      let cur = { opens: 0, lastOpenAt: null };
+      if (raw) { try { cur = JSON.parse(raw); } catch {} }
       cur.opens = (cur.opens || 0) + n;
       cur.lastOpenAt = new Date().toISOString();
       await env.APPS_KV.put(`stats:${id}`, JSON.stringify(cur));
-    } catch {}
+    } catch {
+      // Keep failed counts pending for the next flush instead of losing them.
+      pendingOpens.set(id, (pendingOpens.get(id) || 0) + n);
+    }
   }
 }
 function countOpen(env, ctx, id) {
@@ -108,7 +113,8 @@ export default {
       const [, id, sub] = m;
       const metaRaw = await env.APPS_KV.get(`meta:${id}`);
       if (!metaRaw) return err("VALIDATE", "連結不存在", 404, rid);
-      const meta = JSON.parse(metaRaw);
+      let meta; try { meta = JSON.parse(metaRaw); }
+      catch { return err("STORE", "內容暫時不可用，請稍後再試", 503, rid); }
       if (meta.expiresAt && Date.now() > Date.parse(meta.expiresAt))
         return err("VALIDATE", "連結已到期", 410, rid);
       if (meta.deleted) return err("VALIDATE", "連結已刪除", 410, rid);
@@ -119,7 +125,7 @@ export default {
       if (sub === "/icon.png" || sub === "/icon-512.png") {
         if (hasIcon) {
           const kind = sub === "/icon.png" ? "icon180" : "icon512";
-          const key = cur && cur.iconVersion ? `${kind}:${id}:v${cur.iconVersion}` : `${kind}:${id}`;
+          const key = cur && cur.iconVersion ? iconKeyFor(kind, id, cur) : `${kind}:${id}`;
           const buf = await env.APPS_KV.get(key, "arrayBuffer");
           if (!buf) return err("STORE", "圖標暫時不可用，請稍後再試", 503, rid);
           const etag = `"icon-${((cur && cur.iconSha) || meta.iconSha || "").slice(0, 16)}${sub === "/icon.png" ? "" : "-512"}"`;
@@ -130,21 +136,31 @@ export default {
         if (sub === "/icon-512.png") return err("VALIDATE", "路徑不存在", 404, rid);
         return iconResponse();
       }
-      const etag = `"${((cur && cur.sha256) || meta.sha256).slice(0, 16)}-v${meta.currentVersion || 1}"`;
+      const etag = `"${(((cur && cur.sha256) || meta.sha256 || "")).slice(0, 16)}-v${meta.currentVersion || 1}-i${INJECT_VERSION}"`;
       if (req.headers.get("if-none-match") === etag)
         return new Response(null, { status: 304, headers: { etag } });
       if (req.method === "GET") countOpen(env, ctx, id);
       // Edge cache keyed by content identity: a new version/rollback has a
       // different key, so stale HTML can never be served. Meta (disabled /
       // expired / deleted) is still checked above on every request.
+      // Cache key covers content identity + title + injection version, so a
+      // rename or injection change can never serve a stale injected page.
+      const titleHash = (await sha256Hex(String(meta.title || ""))).slice(0, 12);
       const cacheKey = new Request(
-        `https://cache.internal/a/${id}/${meta.currentVersion || 1}/${((cur && cur.sha256) || meta.sha256 || "").slice(0, 16)}`);
+        `https://cache.internal/a/${id}/${meta.currentVersion || 1}/${((cur && cur.sha256) || meta.sha256 || "").slice(0, 16)}/${titleHash}/i${INJECT_VERSION}`);
       const cache = typeof caches !== "undefined" ? caches.default : null;
       if (cache && req.method === "GET") {
         const hit = await cache.match(cacheKey).catch(() => null);
-        if (hit) return hit;
+        if (hit) {
+          // The cached copy carries a long max-age for Worker-internal reuse;
+          // the browser must always get no-cache so delete/expire/update
+          // checks run on every visit.
+          const headers = new Headers(hit.headers);
+          headers.set("cache-control", "no-cache");
+          return new Response(hit.body, { status: hit.status, headers });
+        }
       }
-      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
+      const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
       if (!html) return err("STORE", "內容暫時不可用，請稍後再試", 503, rid);
       const res = new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {
@@ -162,7 +178,7 @@ export default {
       }
       return res;
     } catch (e) {
-      return err("STORE", "伺服器錯誤：" + e.message, 500, rid);
+      return err("STORE", "伺服器錯誤，請稍後再試", 500, rid);
     }
   },
 };

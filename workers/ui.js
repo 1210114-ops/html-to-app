@@ -9,6 +9,7 @@ const PAGE = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
+<script nonce="__NONCE__">try{var t0=localStorage.getItem("hta-theme");if(t0)document.documentElement.dataset.theme=t0;}catch(e){}</script>
 <title>HTML-to-App 管理</title>
 <style nonce="__NONCE__">
 :root{--bg:#070A12;--line:rgba(255,255,255,.14);--text:#E8EDF7;--muted:#9AA7BF;--accent:#4C8DFF;--danger:#FF6B6B;--ok:#3ECF8E;--warn:#FFB340;
@@ -112,7 +113,16 @@ html[data-theme="light"]{--bg:#EEF2F9;--line:rgba(20,30,60,.14);--text:#14203C;-
 html[data-theme="light"] body{background:radial-gradient(60% 50% at 20% 10%,rgba(76,141,255,.28),transparent),radial-gradient(50% 40% at 85% 90%,rgba(150,90,255,.22),transparent),radial-gradient(40% 40% at 70% 20%,rgba(0,200,180,.18),transparent),#EEF2F9}
 html[data-theme="light"] .card{background:linear-gradient(160deg,rgba(255,255,255,.75),rgba(255,255,255,.45));border-color:rgba(255,255,255,.8);box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 12px 32px rgba(30,50,100,.14)}
 html[data-theme="light"] input,html[data-theme="light"] select,html[data-theme="light"] textarea{background:rgba(255,255,255,.7);color:var(--text)}
-html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255,255,255,.55)}
+html[data-theme="light"] .tabs,html[data-theme="light"] #fab{background:rgba(255,255,255,.55)}
+html[data-theme="light"] header,html[data-theme="light"] .card.glass{background:rgba(255,255,255,.6);border-color:rgba(255,255,255,.85);box-shadow:inset 0 1px 0 rgba(255,255,255,.95),0 12px 32px rgba(30,50,100,.16)}
+html[data-theme="light"] .banner{color:#8A5A00;background:rgba(255,179,64,.22)}
+html[data-theme="light"] .skel-line{background:linear-gradient(90deg,rgba(20,40,90,.08),rgba(20,40,90,.2),rgba(20,40,90,.08));background-size:200% 100%}
+html[data-theme="light"] nav.tabs button.active{color:#14203C;background:rgba(255,255,255,.85)}
+html[data-theme="light"] a{color:#1D5FD6}
+html[data-theme="light"] .badge{background:rgba(255,255,255,.55)}
+html[data-theme="light"] button{background:linear-gradient(160deg,rgba(255,255,255,.85),rgba(255,255,255,.5))}
+html[data-theme="light"] .stat{background:rgba(255,255,255,.55)}
+html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 .skel-line{height:16px;border-radius:8px;margin:10px 0;background:linear-gradient(90deg,rgba(255,255,255,.08),rgba(255,255,255,.22),rgba(255,255,255,.08));background-size:200% 100%;animation:shimmer 1.2s infinite}
 .skel-line.w60{width:60%}.skel-line.w40{width:40%}.skel-line.w80{width:80%}
 @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
@@ -124,7 +134,7 @@ html[data-theme="light"] .tabs,html[data-theme="light"] .fab{background:rgba(255
 </style></head>
 <body>
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-<header><h1>HTML-to-App</h1><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
+<header><h1>HTML-to-App</h1><span class="badge">v2.3.0</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
 <main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
@@ -148,10 +158,31 @@ function btn(label, cls, onclick) {
   b.type = "button"; b.onclick = onclick; return b;
 }
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { "x-requested-with": "fetch", ...(opts.headers || {}) } });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 15000);
+  let r;
+  try {
+    r = await fetch(path, { ...opts, signal: ctl.signal,
+      headers: { "x-requested-with": "fetch", ...(opts.headers || {}) } });
+  } catch (e) {
+    throw new Error(e && e.name === "AbortError" ? "連線逾時，請檢查網路後重試" : "網路錯誤，請重試");
+  } finally { clearTimeout(timer); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error((data.error && data.error.message) || ("HTTP " + r.status));
+  if (!r.ok) {
+    const err = new Error((data.error && data.error.message) || ("HTTP " + r.status));
+    err.status = r.status;
+    // Session expired mid-use: go back to login instead of a dead UI.
+    if (r.status === 401 && me) { me = null; renderLogin(); }
+    if (r.status === 503 && data.maintenance && me && me.role !== "admin") {
+      maint = data.maintenance; renderMaintenance();
+    }
+    throw err;
+  }
   return data;
+}
+async function copyText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); if (okMsg) alert(okMsg); return true; }
+  catch { alert("複製失敗，請長按連結手動複製"); return false; }
 }
 const apiJson = (path, method, body) => api(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) });
 const fmtBytes = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(2) + " MB";
@@ -172,6 +203,7 @@ function initTheme() {
 }
 async function boot() {
   initTheme();
+  app.replaceChildren(skeletonCards());
   const status = await api("/api/bootstrap-status").catch(() => ({}));
   maint = status.maintenance || null;
   try { me = (await api("/api/me")).principal; }
@@ -195,9 +227,12 @@ async function boot() {
   }
   document.getElementById("who").textContent = me.username;
   const badge = document.getElementById("role-badge");
-  badge.hidden = false; badge.textContent = me.legacy ? "舊密碼" : me.role;
+  badge.hidden = false; badge.textContent = me.role;
+  if (me.mustChangePassword) {
+    tabsEl.hidden = true; fab.hidden = true;
+    return renderSettings("首次登入請先變更密碼");
+  }
   renderTabs();
-  if (me.mustChangePassword) return renderSettings("首次登入請先變更密碼");
   showTab(location.pathname === "/admin" && me.role === "admin" ? "overview" : "projects");
 }
 
@@ -215,8 +250,14 @@ function renderTabs() {
 function showTab(id) {
   currentTab = id;
   for (const b of tabsEl.children) b.className = b.dataset.tab === id ? "active" : "";
-  ({ projects: renderProjects, upload: renderUpload, backups: renderBackups, overview: renderOverview,
-     accounts: renderAccounts, settings: () => renderSettings() })[id]();
+  const r = ({ projects: renderProjects, upload: renderUpload, backups: renderBackups,
+     overview: renderOverview, accounts: renderAccounts,
+     settings: () => renderSettings() })[id]();
+  if (r && r.catch) r.catch((e) => {
+    const card = el("div", "card");
+    card.append(el("p", "err", e.message), btn("重試", "small", () => showTab(id)));
+    app.replaceChildren(card);
+  });
   window.scrollTo(0, 0);
 }
 
@@ -227,8 +268,8 @@ async function renderLogin(status) {
   const card = el("div", "card glass login-wrap");
   if (status.needsSetup) {
     card.append(el("h2", "", "建立第一個管理員帳號"),
-      el("p", "muted", "用現有上傳密碼驗證身分，建立後即以帳號密碼登入。帳號只能由管理員在後台新增，不開放註冊。"));
-    const legacy = el("input"); legacy.type = "password"; legacy.placeholder = "現有上傳密碼"; legacy.autocomplete = "current-password";
+      el("p", "muted", "用部署時設定的設定密碼驗證身分，建立後即以帳號密碼登入。帳號只能由管理員在後台新增，不開放註冊。"));
+    const legacy = el("input"); legacy.type = "password"; legacy.placeholder = "設定密碼"; legacy.autocomplete = "current-password";
     const user = el("input"); user.placeholder = "管理員帳號（英數/._-，2-32 字）"; user.autocomplete = "username";
     const pw = el("input"); pw.type = "password"; pw.placeholder = "新密碼（至少 10 字）"; pw.autocomplete = "new-password";
     const errBox = el("div", "err");
@@ -249,13 +290,6 @@ async function renderLogin(status) {
     };
     pw.onkeydown = (e) => { if (e.key === "Enter") doLogin(); };
     card.append(user, pw, errBox, btn("登入", "primary", doLogin));
-    if (status.legacyEnabled) {
-      const legacyPw = el("input"); legacyPw.type = "password"; legacyPw.placeholder = "舊上傳密碼（遷移期）";
-      card.append(el("h3", "", "舊密碼登入"), legacyPw, btn("以舊密碼登入", "", async () => {
-        try { await apiJson("/login", "POST", { password: legacyPw.value }); boot(); }
-        catch (e) { errBox.textContent = e.message; }
-      }));
-    }
   }
   app.replaceChildren(card);
 }
@@ -269,29 +303,37 @@ function skeletonCards() {
   }
   return wrap;
 }
+const pullState = { hint: null, reload: null, startY: null, registered: false };
 function attachPullRefresh(hint, reload) {
-  let startY = null;
-  const onStart = (e) => { if (window.scrollY <= 0) startY = e.touches[0].clientY; };
-  const onMove = (e) => {
-    if (startY == null) return;
-    const dy = e.touches[0].clientY - startY;
-    hint.textContent = dy > 70 ? "放開重新整理" : "↓ 下拉重新整理";
-    hint.style.transform = "translateY(" + Math.min(dy / 3, 30) + "px)";
-  };
-  const onEnd = (e) => {
-    if (startY != null && e.changedTouches[0].clientY - startY > 70) reload();
-    startY = null; hint.style.transform = "";
-  };
-  document.addEventListener("touchstart", onStart, { passive: true });
-  document.addEventListener("touchmove", onMove, { passive: true });
-  document.addEventListener("touchend", onEnd, { once: true });
+  pullState.hint = hint; pullState.reload = reload;
+  if (pullState.registered) return; // register document listeners only once
+  pullState.registered = true;
+  document.addEventListener("touchstart", (e) => {
+    if (window.scrollY <= 0 && pullState.hint && pullState.hint.isConnected)
+      pullState.startY = e.touches[0].clientY;
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (pullState.startY == null || !pullState.hint) return;
+    const dy = e.touches[0].clientY - pullState.startY;
+    pullState.hint.textContent = dy > 70 ? "放開重新整理" : "↓ 下拉重新整理";
+    pullState.hint.style.transform = "translateY(" + Math.min(dy / 3, 30) + "px)";
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (pullState.startY != null &&
+        e.changedTouches[0].clientY - pullState.startY > 70 && pullState.reload)
+      pullState.reload();
+    pullState.startY = null;
+    if (pullState.hint) pullState.hint.style.transform = "";
+  }, { passive: true });
 }
 // ---------- 專案清單 ----------
+const projView = { q: "", sort: "updated", tag: null };
 async function renderProjects() {
   app.replaceChildren(skeletonCards());
   try { projects = (await api("/api/projects")).projects; }
   catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
   const search = el("input"); search.placeholder = "🔍 搜尋名稱、擁有者或標籤";
+  search.value = projView.q;
   const sortSel = el("select");
   for (const [v, t] of [["updated", "最近更新"], ["title", "名稱"], ["size", "大小"], ["created", "建立時間"]]) {
     const o = el("option", "", "排序：" + t); o.value = v; sortSel.append(o);
@@ -299,12 +341,13 @@ async function renderProjects() {
   const list = el("div");
   const chipRow = el("div", "chip-row");
   const allTags = [...new Set(projects.flatMap((p) => p.tags || []))];
-  let activeTag = null;
+  let activeTag = projView.tag;
+  sortSel.value = projView.sort;
   const resultInfo = el("p", "muted");
   const drawChips = () => {
     chipRow.replaceChildren(...allTags.map((t) => {
       const c = btn(t, "small chip" + (activeTag === t ? " chip-on" : ""), () => {
-        activeTag = activeTag === t ? null : t; drawChips(); draw();
+        activeTag = activeTag === t ? null : t; projView.tag = activeTag; drawChips(); draw();
       });
       return c;
     }));
@@ -329,9 +372,16 @@ async function renderProjects() {
       : [el("div", "card", (q || activeTag) ? "沒有符合的專案，換個關鍵字或清除篩選。" : "尚無專案，點右下 ＋ 上傳第一個 HTML。")]));
   };
   const clearBtn = btn("清除搜尋", "small", () => {
-    search.value = ""; activeTag = null; drawChips(); draw(); search.focus();
+    search.value = ""; activeTag = null;
+    projView.q = ""; projView.tag = null;
+    drawChips(); draw(); search.focus();
   });
-  search.oninput = draw; sortSel.onchange = draw;
+  let searchTimer = null;
+  search.oninput = () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { projView.q = search.value; draw(); }, 200);
+  };
+  sortSel.onchange = () => { projView.sort = sortSel.value; draw(); };
   drawChips();
   const soon = projects.filter((p) => p.expiresAt && !p.expired
     && Date.parse(p.expiresAt) - Date.now() < 7 * 86400000);
@@ -360,10 +410,12 @@ function projectCard(p) {
   for (const t of p.tags || []) titleRow.append(el("span", "badge tag", t));
   grow.append(titleRow, el("div", "muted",
     "v" + p.currentVersion + " · " + fmtBytes(p.size) + " · " + (p.owner || "舊專案") + " · " + fmtTime(p.updatedAt)
-    + " · 開啟 " + (p.opens || 0) + " 次"));
+    + " · 約開啟 " + (p.opens || 0) + " 次"));
   const actions = el("div", "actions");
   const open = btn("開啟", "small", () => window.open(p.url, "_blank"));
-  const copy = btn("複製連結", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "已複製"; });
+  const copy = btn("複製連結", "small", async () => {
+    if (await copyText(p.url)) copy.textContent = "已複製";
+  });
   const detail = btn("版本", "small", () => renderDetail(p));
   const dl = btn("下載 HTML", "small", () => { location.href = "/api/projects/" + p.id + "/download"; });
   const qrBtn = btn("QR Code", "small", () => showQr(p));
@@ -406,7 +458,8 @@ async function renderDetail(p) {
       const includeVersions = confirm("備份「" + proj.title + "」到個人備份空間（10MB 配額）？\\n按確定 = 含全部版本；按取消 = 只備目前版本。");
       try {
         const d = await apiJson("/api/backups", "POST", { projectId: proj.id, includeVersions });
-        alert("備份完成，用量 " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes));
+        alert("備份完成，用量 " + fmtBytes(d.usedBytes) + " / " + fmtBytes(d.quotaBytes) +
+          (d.warnings && d.warnings.length ? "\\n警告：" + d.warnings.join("；") : ""));
       } catch (e) { errBox.textContent = e.message; }
     }),
     btn("刪除專案", "small danger", async () => {
@@ -433,11 +486,12 @@ async function renderDetail(p) {
   const tagInput = el("input"); tagInput.value = (proj.tags || []).join(", ");
   tagInput.placeholder = "標籤，逗號分隔（最多 10 個）";
   const retInput = el("input"); retInput.type = "number";
-  retInput.min = "1"; retInput.max = "100"; retInput.value = proj.retention || 3;
+  retInput.min = "1"; retInput.max = me.role === "admin" ? "100" : "10";
+  retInput.value = proj.retention || 3;
   settings.append(
     el("label", "", "連結到期時間（留空 = 永不到期；到期後內容回 410）"), expInput,
     el("label", "", "標籤"), tagInput,
-    el("label", "", "保留版本數（1–100，釘選與目前版本永遠保留）"), retInput,
+    el("label", "", "保留版本數（一般帳號 1–10，管理員 1–100；釘選計入額度）"), retInput,
     btn("儲存設定", "primary", async () => {
       try {
         await apiJson("/api/projects/" + proj.id, "PATCH", {
@@ -455,7 +509,8 @@ async function renderDetail(p) {
     row.append(el("div", "", "v" + v.v + (v.current ? "（目前版本）" : "") + (v.pinned ? " 📌" : "") + (v.note ? " · " + v.note : "")),
       el("div", "muted", fmtTime(v.createdAt) + " · " + fmtBytes(v.size) + " · " + (v.by || "-") + " · sha " + (v.sha256 || "").slice(0, 8)));
     row.append(btn(v.pinned ? "取消釘選" : "釘選此版", "small", async () => {
-      try { await apiJson("/api/projects/" + proj.id + "/pin-version", "POST", { version: v.v, pinned: !v.pinned }); renderDetail(proj); }
+      try { await apiJson("/api/projects/" + proj.id + "/pin-version", "POST",
+        { version: v.v, pinned: !v.pinned, expectedRev: proj.rev }); renderDetail(proj); }
       catch (e) { errBox.textContent = e.message; }
     }));
     if (!v.current) row.append(btn("回滾到此版", "small", async () => {
@@ -471,7 +526,8 @@ async function renderDetail(p) {
 
 // ---------- 上傳 ----------
 async function renderUpload(target) {
-  if (!projects.length) projects = (await api("/api/projects").catch(() => ({ projects: [] }))).projects;
+  app.replaceChildren(skeletonCards());
+  projects = (await api("/api/projects").catch(() => ({ projects: [] }))).projects;
   const card = el("div", "card");
   card.append(el("h2", "", target ? "更新「" + target.title + "」" : "上傳 HTML"));
   const select = el("select");
@@ -495,7 +551,12 @@ async function renderUpload(target) {
   async function normalizeIcon(f, bgColor) {
     const bmp = await createImageBitmap(f).catch(() => null);
     let img = bmp;
-    if (!img) img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(f); });
+    if (!img) img = await new Promise((res, rej) => {
+      const i = new Image(); const u = URL.createObjectURL(f);
+      i.onload = () => { URL.revokeObjectURL(u); res(i); };
+      i.onerror = (e) => { URL.revokeObjectURL(u); rej(e); };
+      i.src = u;
+    });
     const side = Math.min(img.width, img.height), sx = (img.width - side) / 2, sy = (img.height - side) / 2;
     const make = (size) => new Promise((r) => {
       const c = document.createElement("canvas"); c.width = c.height = size;
@@ -505,12 +566,15 @@ async function renderUpload(target) {
     });
     return { icon180: await make(180), icon512: await make(512) };
   }
+  let prevUrl = null;
   const refreshIcon = async () => {
     const f = icon.files[0];
     if (!f) { iconBlobs = null; prev.hidden = true; return; }
     try {
       iconBlobs = await normalizeIcon(f, bg.value);
-      prev.src = URL.createObjectURL(iconBlobs.icon180); prev.hidden = false;
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
+      prevUrl = URL.createObjectURL(iconBlobs.icon180);
+      prev.src = prevUrl; prev.hidden = false;
     } catch { iconBlobs = null; prev.hidden = true; errBox.textContent = "圖標讀取失敗，請改選 JPG/PNG"; }
   };
   icon.onchange = refreshIcon; bg.onchange = refreshIcon;
@@ -555,10 +619,14 @@ async function renderUpload(target) {
   const preview = el("iframe", "preview");
   preview.setAttribute("sandbox", "allow-scripts");
   preview.hidden = true;
+  let previewTimer = null;
   const refreshPreview = () => {
-    const code = paste.value.trim();
-    preview.hidden = !code;
-    if (code) preview.srcdoc = paste.value;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => {
+      const code = paste.value.trim();
+      preview.hidden = !code;
+      if (code) preview.srcdoc = paste.value;
+    }, 300);
   };
   paste.oninput = refreshPreview;
   card.ondragover = (e) => { e.preventDefault(); card.classList.add("dragging"); };
@@ -566,7 +634,10 @@ async function renderUpload(target) {
   card.ondrop = async (e) => {
     e.preventDefault(); card.classList.remove("dragging");
     const f = e.dataTransfer.files[0];
-    if (f) { paste.value = await f.text(); refreshPreview(); }
+    if (!f) return;
+    if (!/\.html?$/i.test(f.name)) { errBox.textContent = "拖放只接受 .html / .htm 檔案"; return; }
+    if (f.size > 10 * 1024 * 1024) { errBox.textContent = "檔案超過 10MB 上限"; return; }
+    paste.value = await f.text(); refreshPreview();
   };
   card.append(el("label", "", "目標"), select, tplRow,
     el("label", "", "HTML 檔案（上限 10MB）"), file,
@@ -591,7 +662,7 @@ async function renderOverview() {
   const gauge = el("div", "gauge"); const fill = el("div"); fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
   const grid = el("div", "stat-grid");
   for (const [label, value] of [["專案", s.projects], ["版本總數", s.versions],
-      ["HTML 總量", fmtBytes(s.htmlBytes)], ["圖標總量", fmtBytes(s.iconBytes)], ["總開啟次數", s.totalOpens || 0]]) {
+      ["HTML 總量", fmtBytes(s.htmlBytes)], ["圖標總量", fmtBytes(s.iconBytes)], ["總開啟次數（約）", s.totalOpens || 0]]) {
     const st = el("div", "stat"); st.append(el("b", "", String(value)), el("span", "muted", label)); grid.append(st);
   }
   card.append(el("h2", "", "儲存空間"), gauge,
@@ -690,8 +761,8 @@ async function tokenCard() {
       + (t.expiresAt ? " · 到期 " + fmtTime(t.expiresAt) : " · 永不到期")));
     if (!t.revoked) row.append(btn("撤銷", "small danger", async () => {
       if (!confirm("撤銷 token「" + t.name + "」？")) return;
-      await api("/api/admin/tokens/" + t.id, { method: "DELETE" });
-      showTab("accounts");
+      try { await api("/api/admin/tokens/" + t.id, { method: "DELETE" }); showTab("accounts"); }
+      catch (e) { alert(e.message); }
     }));
     card.append(row);
   }
@@ -699,7 +770,7 @@ async function tokenCard() {
   const ownerI = el("input"); ownerI.placeholder = "綁定帳號（如 Agent）";
   const scopeBoxes = ["projects:read", "projects:write", "projects:rollback"].map((sc) => {
     const label = el("label", "row");
-    const box = el("input"); box.type = "checkbox"; box.checked = true; box.value = sc;
+    const box = el("input"); box.type = "checkbox"; box.checked = sc !== "projects:rollback"; box.value = sc;
     label.append(box, el("span", "", sc));
     return { label, box };
   });
@@ -724,16 +795,17 @@ async function tokenCard() {
 function renderSettings(notice) {
   const card = el("div", "card");
   card.append(el("h2", "", "設定"),
-    el("p", "muted", "帳號 " + me.username + " · 角色 " + me.role + (me.legacy ? "（舊密碼登入，請儘快建立管理員帳號）" : "")));
+    el("p", "muted", "帳號 " + me.username + " · 角色 " + me.role));
   const errBox = el("div", "err"); const okBox = el("div", "ok");
   if (notice) card.append(el("p", "err", notice));
-  if (!me.legacy) {
+  {
     const cur = el("input"); cur.type = "password"; cur.placeholder = "目前密碼"; cur.autocomplete = "current-password";
     const next = el("input"); next.type = "password"; next.placeholder = "新密碼（至少 10 字）"; next.autocomplete = "new-password";
     card.append(el("h3", "", "變更密碼"), cur, next,
       btn("變更密碼", "primary", async () => {
         try {
           await apiJson("/api/change-password", "POST", { current: cur.value, next: next.value });
+          if (me.mustChangePassword) { location.reload(); return; }
           okBox.textContent = "密碼已變更，其他裝置登入已失效";
           me.mustChangePassword = false;
         } catch (e) { errBox.textContent = e.message; }
@@ -755,21 +827,45 @@ function renderSettings(notice) {
 
 
 
-// ---------- 長按選單 ----------
+// ---------- Overlay / 長按選單 ----------
+let suppressClickUntil = 0;
+document.addEventListener("click", (e) => {
+  if (Date.now() < suppressClickUntil) { e.preventDefault(); e.stopPropagation(); }
+}, true);
+function registerOverlay(overlay) {
+  const onKey = (e) => {
+    if (e.key === "Escape") { overlay.remove(); document.removeEventListener("keydown", onKey); }
+  };
+  document.addEventListener("keydown", onKey);
+  const obs = new MutationObserver(() => {
+    if (!overlay.isConnected) { document.removeEventListener("keydown", onKey); obs.disconnect(); }
+  });
+  obs.observe(document.body, { childList: true });
+  return overlay;
+}
 function attachLongPress(node, p) {
   let timer = null, startX = 0, startY = 0;
   const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } node.classList.remove("pressing"); };
   node.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button,input,a,select,textarea")) return;
     startX = e.clientX; startY = e.clientY;
     node.classList.add("pressing");
-    timer = setTimeout(() => { cancel(); showActionSheet(p); }, 500);
+    timer = setTimeout(() => {
+      cancel();
+      suppressClickUntil = Date.now() + 400; // swallow the release click
+      showActionSheet(p);
+    }, 500);
   });
   node.addEventListener("pointermove", (e) => {
     if (Math.abs(e.clientX - startX) > 10 || Math.abs(e.clientY - startY) > 10) cancel();
   });
   node.addEventListener("pointerup", cancel);
   node.addEventListener("pointercancel", cancel);
-  node.addEventListener("contextmenu", (e) => e.preventDefault());
+  node.addEventListener("contextmenu", (e) => {
+    if (e.target.closest("input,textarea")) return; // keep text editing menu
+    if (String(window.getSelection() || "")) return; // keep copy selection
+    e.preventDefault();
+  });
 }
 function showActionSheet(p) {
   const overlay = el("div", "qr-overlay sheet-overlay");
@@ -780,7 +876,7 @@ function showActionSheet(p) {
   });
   sheet.append(
     item("開啟專案", () => window.open(p.url, "_blank")),
-    item("複製連結", async () => { await navigator.clipboard.writeText(p.url); }),
+    item("複製連結", async () => { await copyText(p.url, "連結已複製"); }),
     item("QR Code", () => showQr(p)),
     item("下載 HTML", () => { location.href = "/api/projects/" + p.id + "/download"; }),
     item("加入主畫面", () => showHomeGuide(p)),
@@ -797,7 +893,7 @@ function showActionSheet(p) {
     btn("取消", "sheet-item", () => overlay.remove()));
   overlay.append(sheet);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-  document.body.append(overlay);
+  document.body.append(registerOverlay(overlay));
 }
 
 // ---------- 加入主畫面引導 ----------
@@ -822,7 +918,7 @@ function showHomeGuide(p) {
   card.append(row);
   overlay.append(card);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-  document.body.append(overlay);
+  document.body.append(registerOverlay(overlay));
 }
 
 // ---------- QR Code 分享 ----------
@@ -852,7 +948,7 @@ function showQr(p) {
       }),
       btn("分享連結", "small", async () => {
         if (navigator.share) { try { await navigator.share({ title: p.title, url: p.url }); } catch {} }
-        else { await navigator.clipboard.writeText(p.url); alert("連結已複製"); }
+        else await copyText(p.url, "連結已複製");
       }),
       btn("關閉", "small", () => overlay.remove()));
     card.append(row);
@@ -862,7 +958,7 @@ function showQr(p) {
   }
   overlay.append(card);
   overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
-  document.body.append(overlay);
+  document.body.append(registerOverlay(overlay));
 }
 
 // ---------- 備份空間 ----------
@@ -900,7 +996,9 @@ async function renderBackups() {
       btn("覆蓋原連結", "small", async () => {
         if (!confirm("把備份內容作為新版本覆蓋原專案同連結？版本歷史保留，可再回滾。")) return;
         try {
-          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST", { mode: "overwrite" });
+          const cur = (await api("/api/projects/" + b.projectId)).project;
+          const r = await apiJson("/api/backups/" + b.id + "/restore", "POST",
+            { mode: "overwrite", expectedRev: cur.rev });
           alert("已覆蓋，目前 v" + r.project.currentVersion + "：" + r.project.url);
         } catch (e) { errBox.textContent = e.message; }
       }),
@@ -941,8 +1039,27 @@ async function systemBackupCard() {
         " keys · " + fmtBytes(d.last.bytes) + " · commit " + String(d.last.commit || "").slice(0, 8)
       : "尚未備份到私人 GitHub repo。跟 Agent 說「備份到 GitHub」即可執行加密備份。"));
   } catch (e) { card.append(el("p", "err", e.message)); }
-  card.append(btn("下載全量備份 JSON（未加密，妥善保管）", "small",
-    () => { location.href = "/api/admin/system-backup/export"; }));
+  card.append(btn("下載全量備份 JSON（未加密，妥善保管）", "small", async () => {
+    const password = prompt("匯出全系統備份需重新輸入管理員密碼：");
+    if (!password) return;
+    try {
+      const r = await fetch("/api/admin/system-backup/export", {
+        method: "POST",
+        headers: { "x-requested-with": "fetch", "content-type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error((d.error && d.error.message) || ("HTTP " + r.status));
+      }
+      const blob = await r.blob();
+      const a = el("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "html-to-app-backup.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) { alert(e.message); }
+  }));
   return card;
 }
 
@@ -956,11 +1073,11 @@ function renderMaintenance() {
     el("p", "muted", maint && maint.contentMaintenance
       ? "影響範圍：後台與已發布 App 暫時無法開啟" : "影響範圍：後台暫時無法使用，已發布 App 不受影響"),
     el("p", "muted", "此頁會自動重試…"));
-  const retry = btn("立即重試", "primary", () => location.reload());
-  const adminLogin = btn("管理員登入", "small", () => renderLogin());
+  const timer = setTimeout(() => location.reload(), 30000);
+  const retry = btn("立即重試", "primary", () => { clearTimeout(timer); location.reload(); });
+  const adminLogin = btn("管理員登入", "small", () => { clearTimeout(timer); renderLogin(); });
   card.append(retry, el("p", ""), adminLogin);
   app.replaceChildren(card);
-  setTimeout(() => location.reload(), 30000);
 }
 
 async function maintenanceCard() {

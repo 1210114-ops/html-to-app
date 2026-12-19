@@ -1,9 +1,8 @@
 // Account system: PBKDF2+pepper passwords, revocable KV sessions, rate limiting,
 // role/owner authorization, CSRF checks, audit log. Upload origin only.
-import { json, err, sha256Hex } from "./shared.js";
+import { json, err, sha256Hex, listAllKeys } from "./shared.js";
 
 export const SESSION_COOKIE = "__Host-session";
-export const LEGACY_COOKIE = "__Host-upload_auth";
 const PBKDF2_ITERATIONS = 100000;
 const SESSION_TTL = 7 * 24 * 3600;
 const ADMIN_SESSION_TTL = 24 * 3600;
@@ -57,30 +56,26 @@ export const validPassword = (p) => typeof p === "string" && p.length >= 10 && p
 
 export async function getUser(env, username) {
   const raw = await env.APPS_KV.get(`user:${username}`);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; } // corrupt record: treat as absent
 }
+// Usernames come from a paginated prefix scan, not a read-modify-write index
+// key (which lost entries under concurrency). Legacy users:index is ignored.
 export async function listUsernames(env) {
-  const raw = await env.APPS_KV.get("users:index");
-  return raw ? JSON.parse(raw) : [];
+  const names = await listAllKeys(env, "user:");
+  return names.map((k) => k.slice(5)).filter(Boolean).sort();
 }
 export async function saveUser(env, user) {
   await env.APPS_KV.put(`user:${user.username}`, JSON.stringify(user));
-  const names = await listUsernames(env);
-  if (!names.includes(user.username)) {
-    names.push(user.username);
-    await env.APPS_KV.put("users:index", JSON.stringify(names));
-  }
 }
 export async function removeUser(env, username) {
   await env.APPS_KV.delete(`user:${username}`);
-  const names = (await listUsernames(env)).filter((n) => n !== username);
-  await env.APPS_KV.put("users:index", JSON.stringify(names));
 }
 export const publicUser = (u) => ({
   username: u.username, role: u.role, disabled: !!u.disabled,
   mustChangePassword: !!u.mustChangePassword,
   createdAt: u.createdAt, createdBy: u.createdBy, lastLoginAt: u.lastLoginAt || null,
-  backupQuotaBytes: u.backupQuotaBytes || null,
+  backupQuotaBytes: u.backupQuotaBytes ?? null,
 });
 
 export async function audit(env, actor, action, detail = {}) {
@@ -114,21 +109,7 @@ export async function destroySession(req, env) {
 }
 export const clearCookies = () => [
   `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
-  `${LEGACY_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
 ];
-
-async function legacyToken(env) {
-  return sha256Hex("html-app-host:" + (env.UPLOAD_PASSWORD || ""));
-}
-export const legacyEnabled = (env) =>
-  !!env.UPLOAD_PASSWORD && String(env.LEGACY_LOGIN || "on").toLowerCase() !== "off";
-export async function legacyPasswordOk(env, password) {
-  return legacyEnabled(env) && typeof password === "string" &&
-    constantTimeEqual(password, env.UPLOAD_PASSWORD);
-}
-export async function legacyCookie(env) {
-  return `${LEGACY_COOKIE}=${await legacyToken(env)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`;
-}
 
 // Resolve the authenticated principal: account session first, legacy cookie second.
 export async function tokenPrincipal(req, env) {
@@ -137,7 +118,7 @@ export async function tokenPrincipal(req, env) {
   const token = auth.slice(7).trim();
   const raw = await env.APPS_KV.get(`apitoken:${await sha256Hex(token)}`);
   if (!raw) return null;
-  const rec = JSON.parse(raw);
+  let rec; try { rec = JSON.parse(raw); } catch { return null; }
   if (rec.revoked) return null;
   if (rec.expiresAt && Date.now() > Date.parse(rec.expiresAt)) return null;
   const user = await getUser(env, rec.owner);
@@ -147,7 +128,9 @@ export async function tokenPrincipal(req, env) {
     rec.lastUsedAt = new Date().toISOString();
     await env.APPS_KV.put(`apitoken:${await sha256Hex(token)}`, JSON.stringify(rec));
   }
-  return { username: rec.owner, role: user.role, legacy: false,
+  // Token never inherits admin: role is always "user" semantics and project
+  // access is owner-equality only (see canAccessProject).
+  return { username: rec.owner, role: "user", legacy: false,
     mustChangePassword: false,
     token: { id: rec.id, name: rec.name, scopes: rec.scopes || [] } };
 }
@@ -159,7 +142,7 @@ export async function principal(req, env) {
   if (token) {
     const raw = await env.APPS_KV.get(`session:${await sha256Hex(token)}`);
     if (raw) {
-      const session = JSON.parse(raw);
+      let session; try { session = JSON.parse(raw); } catch { return null; }
       if (session.expiresAt > Date.now()) {
         const user = await getUser(env, session.username);
         if (user && !user.disabled && (user.sessionVersion || 1) === session.sessionVersion)
@@ -167,11 +150,6 @@ export async function principal(req, env) {
                    mustChangePassword: !!user.mustChangePassword };
       }
     }
-  }
-  if (legacyEnabled(env)) {
-    const legacy = cookieValue(req, LEGACY_COOKIE);
-    if (legacy && constantTimeEqual(legacy, await legacyToken(env)))
-      return { username: "(legacy)", role: "admin", legacy: true, mustChangePassword: false };
   }
   return null;
 }
@@ -195,37 +173,54 @@ export async function requireAuth(req, env, rid, { role = null, mutation = false
     return { response: err("CSRF", "缺少安全標頭或來源不符", 403, rid) };
   const p = await principal(req, env);
   if (!p) return { response: err("AUTH", "未登入或登入已失效", 401, rid) };
+  if (p.mustChangePassword) {
+    const path = new URL(req.url).pathname;
+    if (!["/api/me", "/api/change-password", "/api/logout"].includes(path))
+      return { response: err("FORBIDDEN", "首次登入請先變更密碼", 403, rid) };
+  }
   if (role === "admin" && p.role !== "admin")
     return { response: err("FORBIDDEN", "需要管理員權限", 403, rid) };
   return { principal: p };
 }
 
 export const canAccessProject = (p, meta) =>
-  p.role === "admin" || (meta.owner && meta.owner === p.username);
+  p.token ? (meta.owner && meta.owner === p.username)
+          : (p.role === "admin" || (meta.owner && meta.owner === p.username));
 
 // --- Login rate limiting -------------------------------------------------
-const clientIp = (req) =>
-  req.headers.get("cf-connecting-ip") ||
-  (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "local";
+// Only trust Cloudflare's connecting-IP header; x-forwarded-for is spoofable
+// on any non-CF path and must not reset the limiter.
+const clientIp = (req) => req.headers.get("cf-connecting-ip") || "unknown";
+const rateKeys = (req, username) =>
+  [`ratelimit:${clientIp(req)}:${username}`, `ratelimit:acct:${username}`];
 
 export async function rateLimitState(req, env, username) {
-  const raw = await env.APPS_KV.get(`ratelimit:${clientIp(req)}:${username}`);
-  if (!raw) return { locked: false };
-  const rec = JSON.parse(raw);
-  return { locked: rec.lockedUntil > Date.now(), retryAfterMs: rec.lockedUntil - Date.now() };
+  // Both per-IP+account and account-level counters: distributed-IP guessing
+  // still trips the account lock.
+  let retryAfterMs = 0;
+  for (const key of rateKeys(req, username)) {
+    const raw = await env.APPS_KV.get(key);
+    if (!raw) continue;
+    let rec; try { rec = JSON.parse(raw); } catch { continue; }
+    if (rec.lockedUntil > Date.now())
+      retryAfterMs = Math.max(retryAfterMs, rec.lockedUntil - Date.now());
+  }
+  return { locked: retryAfterMs > 0, retryAfterMs };
 }
 export async function recordLoginFailure(req, env, username) {
-  const key = `ratelimit:${clientIp(req)}:${username}`;
-  const raw = await env.APPS_KV.get(key);
-  const rec = raw ? JSON.parse(raw) : { count: 0, lockedUntil: 0 };
-  rec.count += 1;
-  if (rec.count >= MAX_FAILS) {
-    rec.lockedUntil = Date.now() + LOCK_MS * Math.min(8, 2 ** (rec.count - MAX_FAILS));
+  for (const key of rateKeys(req, username)) {
+    const raw = await env.APPS_KV.get(key);
+    let rec = { count: 0, lockedUntil: 0 };
+    if (raw) { try { rec = JSON.parse(raw); } catch {} }
+    rec.count += 1;
+    if (rec.count >= MAX_FAILS) {
+      rec.lockedUntil = Date.now() + LOCK_MS * Math.min(8, 2 ** (rec.count - MAX_FAILS));
+    }
+    await env.APPS_KV.put(key, JSON.stringify(rec), { expirationTtl: 3600 });
   }
-  await env.APPS_KV.put(key, JSON.stringify(rec), { expirationTtl: 3600 });
 }
 export async function clearLoginFailures(req, env, username) {
-  await env.APPS_KV.delete(`ratelimit:${clientIp(req)}:${username}`);
+  for (const key of rateKeys(req, username)) await env.APPS_KV.delete(key);
 }
 
 export { json, err };

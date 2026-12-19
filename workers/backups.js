@@ -2,8 +2,9 @@
 // Keys: backup:{username}:{id} (gzip binary), backupmeta:{username}:{id} (JSON),
 // backupindex:{username} ({ ids, usedBytes } cache; metas are the source of truth).
 import { getUser, audit } from "./auth.js";
-import { getMeta, ensureMigrated, normalizeMeta, publishVersion } from "./projects.js";
-import { newAppId } from "./shared.js";
+import { getMeta, ensureMigrated, normalizeMeta, publishVersion, saveMeta,
+  blobKeyFor, iconKeyFor, rollbackVersion } from "./projects.js";
+import { newAppId, listAllKeys, validatePngIcon } from "./shared.js";
 
 export const DEFAULT_BACKUP_QUOTA = 10 * 1024 * 1024;
 const MAX_DECOMPRESSED = 32 * 1024 * 1024; // zip-bomb guard
@@ -42,15 +43,16 @@ async function sha256Hex(bytes) {
 
 export async function backupQuota(env, username) {
   const u = await getUser(env, username);
-  return (u && u.backupQuotaBytes) || DEFAULT_BACKUP_QUOTA;
+  // ?? semantics: an explicit 0 disables backup space; only unset = default.
+  return (u && u.backupQuotaBytes) ?? DEFAULT_BACKUP_QUOTA;
 }
 
 export async function listBackups(env, username) {
-  const listed = await env.APPS_KV.list({ prefix: `backupmeta:${username}:`, limit: 1000 });
   const metas = [];
-  for (const k of listed.keys) {
-    const raw = await env.APPS_KV.get(k.name);
-    if (raw) metas.push(JSON.parse(raw));
+  for (const name of await listAllKeys(env, `backupmeta:${username}:`)) {
+    const raw = await env.APPS_KV.get(name);
+    if (!raw) continue;
+    try { metas.push(JSON.parse(raw)); } catch {} // skip corrupt meta, keep listing
   }
   metas.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   return metas;
@@ -69,15 +71,17 @@ export async function createBackup(env, principal, { projectId, note, includeVer
   if (!meta || meta.deleted) return { error: ["VALIDATE", "專案不存在", 404] };
   const migrated = await ensureMigrated(env, meta);
   const m = normalizeMeta(migrated);
-  const readHtml = (v) => env.APPS_KV.get(`html:${projectId}:v${v}`);
-  const html = await readHtml(m.currentVersion);
-  if (!html) return { error: ["STORE", "內容暫時不可用", 503] };
+  const warnings = [];
+  const readHtml = (ver) => env.APPS_KV.get(blobKeyFor(projectId, ver));
   const cur = m.versions.find((v) => v.v === m.currentVersion);
+  const html = await readHtml(cur);
+  if (!html) return { error: ["STORE", "內容暫時不可用", 503] };
   let icons = null;
   if (cur && cur.iconVersion) {
-    const i180 = await env.APPS_KV.get(`icon180:${projectId}:v${cur.iconVersion}`, "arrayBuffer");
-    const i512 = await env.APPS_KV.get(`icon512:${projectId}:v${cur.iconVersion}`, "arrayBuffer");
+    const i180 = await env.APPS_KV.get(iconKeyFor("icon180", projectId, cur), "arrayBuffer");
+    const i512 = await env.APPS_KV.get(iconKeyFor("icon512", projectId, cur), "arrayBuffer");
     if (i180 && i512) icons = { icon180: b64encode(new Uint8Array(i180)), icon512: b64encode(new Uint8Array(i512)) };
+    else warnings.push("圖標遺失，備份不含圖標");
   }
   const payload = {
     title: m.title, projectId, version: m.currentVersion, html, icons,
@@ -86,8 +90,9 @@ export async function createBackup(env, principal, { projectId, note, includeVer
   if (includeVersions) {
     payload.versions = [];
     for (const v of m.versions) {
-      const vh = v.v === m.currentVersion ? html : await readHtml(v.v);
+      const vh = v.v === m.currentVersion ? html : await readHtml(v);
       if (vh) payload.versions.push({ v: v.v, html: vh, note: v.note || "", createdAt: v.createdAt });
+      else warnings.push(`版本 v${v.v} 內容遺失，未納入備份`);
     }
   }
   const raw = new TextEncoder().encode(JSON.stringify(payload));
@@ -105,19 +110,20 @@ export async function createBackup(env, principal, { projectId, note, includeVer
     note: String(note || "").slice(0, 200),
     createdAt: new Date().toISOString(),
     rawBytes: raw.length, storedBytes: gz.length,
-    sha256: await sha256Hex(raw), hasIcon: !!icons,
+    sha256: await sha256Hex(raw), hasIcon: !!icons, warnings,
   };
   await env.APPS_KV.put(`backup:${principal.username}:${id}`, gz);
   await env.APPS_KV.put(`backupmeta:${principal.username}:${id}`, JSON.stringify(bmeta));
   await saveIndex(env, principal.username);
   await audit(env, principal.username, "backup.create",
     { id, projectId, storedBytes: gz.length });
-  return { backup: bmeta, usedBytes: used + gz.length, quotaBytes: quota };
+  return { backup: bmeta, usedBytes: used + gz.length, quotaBytes: quota, warnings };
 }
 
 export async function getBackupMeta(env, username, id) {
   const raw = await env.APPS_KV.get(`backupmeta:${username}:${id}`);
-  return raw ? JSON.parse(raw) : null;
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
 }
 
 export async function readBackupPayload(env, username, id) {
@@ -131,33 +137,80 @@ export async function readBackupPayload(env, username, id) {
 }
 
 export async function restoreBackup(env, principal, id, { mode, expectedRev }) {
-  const { bmeta, payload } = await readBackupPayload(env, principal.username, id);
-  const icons = payload.icons ? {
-    icon180Bytes: b64decode(payload.icons.icon180),
-    icon512Bytes: b64decode(payload.icons.icon512),
-  } : null;
-  const htmlBytes = new TextEncoder().encode(payload.html).length;
+  const got = await readBackupPayload(env, principal.username, id);
+  if (!got) return { error: ["VALIDATE", "備份不存在", 404] };
+  const { bmeta, payload } = got;
+  let icons = null;
+  if (payload.icons) {
+    const icon180Bytes = b64decode(payload.icons.icon180);
+    const icon512Bytes = b64decode(payload.icons.icon512);
+    if (validatePngIcon(icon180Bytes, 180) && validatePngIcon(icon512Bytes, 512))
+      icons = { icon180Bytes, icon512Bytes };
+  }
+  // Version list to replay, oldest first; single-version backups replay one.
+  const versions = (Array.isArray(payload.versions) && payload.versions.length)
+    ? [...payload.versions].sort((a, b) => a.v - b.v)
+    : [{ v: bmeta.version, html: payload.html, note: "" }];
+  const bytesOf = (h) => new TextEncoder().encode(h).length;
+
   if (mode === "overwrite") {
     const existing = await getMeta(env, payload.projectId);
     if (!existing || existing.deleted)
       return { error: ["VALIDATE", "原專案已不存在，只能還原成新專案", 404] };
     if (principal.role !== "admin" && existing.owner !== principal.username)
       return { error: ["FORBIDDEN", "無權覆蓋此專案", 403] };
-    const meta = await publishVersion(env, principal, {
-      id: existing.id, existingMeta: existing, html: payload.html,
-      fileSize: htmlBytes, fileName: "backup.html", title: payload.title,
-      note: `還原備份 v${bmeta.version}`, icons, expectedRev,
-    });
+    if (expectedRev == null || Number(expectedRev) !== (existing.rev || 1))
+      return { error: ["CONFLICT", "專案已被其他操作更新，請重新整理", 409] };
+    // Retention must not prune the versions being restored.
+    let meta = await ensureMigrated(env, existing);
+    if ((meta.retention || 3) < versions.length) {
+      meta.retention = Math.min(100, versions.length);
+      await saveMeta(env, meta);
+    }
+    const mapped = new Map();
+    for (const ver of versions) {
+      meta = await publishVersion(env, principal, {
+        id: meta.id, existingMeta: meta, html: ver.html,
+        fileSize: bytesOf(ver.html), fileName: "backup.html",
+        title: payload.title, note: `還原備份 v${ver.v}`,
+        icons: ver.v === bmeta.version ? icons : null, expectedRev: meta.rev,
+      });
+      mapped.set(ver.v, meta.currentVersion);
+    }
+    const targetNew = mapped.get(bmeta.version);
+    if (targetNew && meta.currentVersion !== targetNew)
+      meta = await rollbackVersion(env, principal, meta, targetNew, meta.rev);
+    // Overwrite restore revives the link: clear expiry/disabled explicitly.
+    if (meta.expiresAt || meta.disabled) {
+      meta.expiresAt = null; meta.disabled = false;
+      meta.rev = (meta.rev || 1) + 1;
+      await saveMeta(env, meta);
+    }
     await audit(env, principal.username, "backup.restore", { id, mode, projectId: meta.id });
     return { project: meta, mode };
   }
+
   const newId = newAppId();
-  const meta = await publishVersion(env, principal, {
-    id: newId, existingMeta: null, html: payload.html,
-    fileSize: htmlBytes, fileName: "backup.html",
-    title: (payload.title + "（還原）").slice(0, 120),
-    note: `還原備份 v${bmeta.version}`, icons,
-  });
+  let meta = null;
+  const mapped = new Map();
+  for (const ver of versions) {
+    meta = await publishVersion(env, principal, {
+      id: newId, existingMeta: meta, html: ver.html,
+      fileSize: bytesOf(ver.html), fileName: "backup.html",
+      title: (payload.title + "（還原）").slice(0, 120),
+      note: `還原備份 v${ver.v}`,
+      icons: ver.v === bmeta.version ? icons : null,
+      expectedRev: meta ? meta.rev : undefined,
+    });
+    mapped.set(ver.v, meta.currentVersion);
+    if ((meta.retention || 3) < versions.length) {
+      meta.retention = Math.min(100, versions.length);
+      await saveMeta(env, meta);
+    }
+  }
+  const targetNew = mapped.get(bmeta.version);
+  if (targetNew && meta.currentVersion !== targetNew)
+    meta = await rollbackVersion(env, principal, meta, targetNew, meta.rev);
   await audit(env, principal.username, "backup.restore", { id, mode: "new", projectId: meta.id });
   return { project: meta, mode: "new" };
 }

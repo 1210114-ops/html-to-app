@@ -3,17 +3,17 @@
 import { sha256Hex } from "./shared.js";
 import {
   MAX_BYTES, MAX_ICON_BYTES, validatePngIcon, json, err, newRequestId,
-  newAppId, relativeRefWarnings,
+  newAppId, relativeRefWarnings, listAllKeys, normalizeTitle, normalizeNote,
 } from "./shared.js";
 import {
   hashPassword, verifyPassword, needsRehash, validUsername, validPassword, getUser,
   listUsernames, saveUser, removeUser, publicUser, audit, createSession,
-  destroySession, clearCookies, legacyEnabled, legacyPasswordOk, legacyCookie,
+  destroySession, clearCookies, constantTimeEqual,
   requireAuth, canAccessProject, rateLimitState, recordLoginFailure,
   clearLoginFailures, csrfOk,
 } from "./auth.js";
 import {
-  getMeta, saveMeta, ensureMigrated, normalizeMeta, publicMeta, publicVersions,
+  getMeta, saveMeta, ensureMigrated, normalizeMeta, publicMeta, publicVersions, blobKeyFor,
   publishVersion, rollbackVersion, deleteProject, listProjects, storageStats,
 } from "./projects.js";
 import { renderPage } from "./ui.js";
@@ -56,11 +56,22 @@ async function handlePublish(req, env, rid) {
   if (!tokenScopeOk(p, "projects:write"))
     return err("FORBIDDEN", "token 缺少 projects:write scope", 403, rid);
   const idemKey = req.headers.get("idempotency-key");
+  if (idemKey && idemKey.length > 128)
+    return err("VALIDATE", "Idempotency-Key 過長（上限 128）", 400, rid);
+  const body = await readJson(req);
+  // Idempotency record is bound to the payload hash: same key + different
+  // payload is a conflict, not a silent replay of the old response.
+  const payloadHash = idemKey && p.token
+    ? await sha256Hex(JSON.stringify(body)) : null;
   if (idemKey && p.token) {
     const prev = await env.APPS_KV.get(`idem:${p.token.id}:${idemKey}`);
-    if (prev) return json(JSON.parse(prev));
+    if (prev) {
+      const rec = JSON.parse(prev);
+      if (rec.payloadHash && rec.payloadHash !== payloadHash)
+        return err("CONFLICT", "Idempotency-Key 已用於不同內容", 409, rid);
+      return json(rec.response || rec);
+    }
   }
-  const body = await readJson(req);
   const html = typeof body.html === "string" ? body.html : "";
   if (!html) return err("VALIDATE", "缺少 html", 400, rid);
   const size = new TextEncoder().encode(html).length;
@@ -75,24 +86,25 @@ async function handlePublish(req, env, rid) {
       if (!canAccessProject(p, existing)) return err("FORBIDDEN", "無權更新此專案", 403, rid);
       meta = await publishVersion(env, p, { id: existing.id, existingMeta: existing,
         html, fileSize: size, fileName: "publish.html",
-        title: body.title || null, note: body.note || "", icons: null,
+        title: normalizeTitle(body.title), note: normalizeNote(body.note), icons: null,
         expectedRev: body.expectedRev ?? null });
     } else {
       meta = await publishVersion(env, p, { id: newAppId(), existingMeta: null,
         html, fileSize: size, fileName: "publish.html",
-        title: body.title || null, note: body.note || "", icons: null });
+        title: normalizeTitle(body.title), note: normalizeNote(body.note), icons: null });
     }
     const out = { ok: true, id: meta.id, title: meta.title,
       version: meta.currentVersion, rev: meta.rev,
       url: `${appsOrigin(env)}/a/${meta.id}` };
     if (idemKey && p.token)
-      await env.APPS_KV.put(`idem:${p.token.id}:${idemKey}`, JSON.stringify(out),
-        { expirationTtl: 86400 });
+      await env.APPS_KV.put(`idem:${p.token.id}:${idemKey}`,
+        JSON.stringify({ payloadHash, response: out }), { expirationTtl: 86400 });
     await audit(env, p.token ? `token:${p.token.name}` : p.username,
       "project.publish", { id: meta.id, version: meta.currentVersion });
     return json(out);
   } catch (e) {
-    if (e.code === "CONFLICT") return err("CONFLICT", "專案已被更新", 409, rid);
+    if (e.code === "CONFLICT") return err("CONFLICT", "專案已被更新，請帶最新 expectedRev 重試", 409, rid);
+    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
     throw e;
   }
 }
@@ -126,8 +138,8 @@ async function handleUpload(req, env, rid) {
   }
 
   const projectId = form.get("projectId");
-  const title = (form.get("title") || "").toString().trim().slice(0, 120) || null;
-  const note = (form.get("note") || "").toString().trim().slice(0, 200);
+  const title = normalizeTitle((form.get("title") || "").toString());
+  const note = normalizeNote((form.get("note") || "").toString());
   try {
     if (projectId) {
       const existing = await getMeta(env, String(projectId));
@@ -153,6 +165,7 @@ async function handleUpload(req, env, rid) {
   } catch (e) {
     if (e.code === "CONFLICT")
       return err("CONFLICT", "專案已被其他操作更新，請重新整理後再試", 409, rid);
+    if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
     if (e.message === "STORE_VERIFY")
       return err("STORE", "寫入後讀回驗證失敗，請重試", 503, rid);
     throw e;
@@ -176,23 +189,33 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "2.2.1", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "2.3.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
       if (path === "/api/bootstrap-status" && req.method === "GET") {
         const names = await listUsernames(env);
-        return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: legacyEnabled(env),
+        return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: false,
           maintenance: publicMaintenance(await getMaintenance(env)) });
+      }
+
+      // Token default-deny: API tokens may only reach whitelisted routes.
+      if ((req.headers.get("authorization") || "").startsWith("Bearer hta_")) {
+        const allowed =
+          (path === "/api/publish" && req.method === "POST") ||
+          (path === "/api/projects" && req.method === "GET") ||
+          (/^\/api\/projects\/[A-Za-z0-9_-]{16,}$/.test(path) && req.method === "GET") ||
+          (/^\/api\/projects\/[A-Za-z0-9_-]{16,}\/rollback$/.test(path) && req.method === "POST");
+        if (!allowed) return err("FORBIDDEN", "API token 不可存取此端點", 403, rid);
       }
 
       // Maintenance gate: non-admin API access gets 503; admins bypass.
       // Page, healthz, bootstrap-status and login stay reachable.
       const maintCfg = await getMaintenance(env);
       if (maintenanceActive(maintCfg) &&
-          !["/", "/admin", "/api/login", "/login", "/api/logout", "/api/setup"].includes(path)) {
+          !["/", "/admin", "/api/login", "/api/logout", "/api/setup"].includes(path)) {
         const auth = await requireAuth(req, env, rid);
-        if (!auth.principal || auth.principal.role !== "admin") {
+        if (!auth.principal || auth.principal.role !== "admin" || auth.principal.token) {
           return json({ ok: false, error: { code: "MAINTENANCE",
             message: maintCfg.message || "系統維護中，請稍後再試", requestId: rid },
             maintenance: publicMaintenance(maintCfg) }, 503,
@@ -206,8 +229,9 @@ export default {
         if ((await listUsernames(env)).length > 0)
           return err("FORBIDDEN", "初始設定已完成", 403, rid);
         const { legacyPassword, username, password } = await readJson(req);
-        if (!(await legacyPasswordOk(env, legacyPassword)))
-          return err("AUTH", "舊密碼錯誤", 401, rid);
+        if (!env.UPLOAD_PASSWORD || typeof legacyPassword !== "string" ||
+            !constantTimeEqual(legacyPassword, env.UPLOAD_PASSWORD))
+          return err("AUTH", "設定密碼錯誤", 401, rid);
         if (!validUsername(username)) return err("VALIDATE", "帳號格式不符（英數/._-，2-32 字）", 400, rid);
         if (!validPassword(password)) return err("VALIDATE", "密碼至少 10 字", 400, rid);
         const user = {
@@ -229,8 +253,11 @@ export default {
         if (limit.locked)
           return err("RATE_LIMIT", `嘗試次數過多，請 ${Math.ceil(limit.retryAfterMs / 60000)} 分鐘後再試`, 429, rid);
         const user = validUsername(name) ? await getUser(env, name) : null;
-        const ok = user && !user.disabled &&
-          (await verifyPassword(env, String(password || ""), user.pw));
+        // Always run full verification (incl. disabled accounts) so response
+        // timing does not reveal account existence/state.
+        const pwOk = user
+          ? await verifyPassword(env, String(password || ""), user.pw) : false;
+        const ok = user && !user.disabled && pwOk;
         if (!ok) {
           if (!user) await verifyPassword(env, String(password || ""), null);
           await recordLoginFailure(req, env, name);
@@ -247,14 +274,6 @@ export default {
           { "set-cookie": await createSession(env, user) });
       }
 
-      // Legacy password login (migration period; disable via LEGACY_LOGIN=off).
-      if (path === "/login" && req.method === "POST") {
-        if (!csrfOk(req)) return err("CSRF", "缺少安全標頭或來源不符", 403, rid);
-        const { password } = await readJson(req);
-        if (!(await legacyPasswordOk(env, password)))
-          return err("AUTH", "密碼錯誤", 401, rid);
-        return json({ ok: true }, 200, { "set-cookie": await legacyCookie(env) });
-      }
 
       if (path === "/api/me" && req.method === "GET") {
         const auth = await requireAuth(req, env, rid);
@@ -274,8 +293,6 @@ export default {
       if (path === "/api/change-password" && req.method === "POST") {
         const auth = await requireAuth(req, env, rid, { mutation: true });
         if (auth.response) return auth.response;
-        if (auth.principal.legacy)
-          return err("VALIDATE", "舊密碼登入無法變更密碼，請先建立帳號", 400, rid);
         const { current, next } = await readJson(req);
         if (!validPassword(next)) return err("VALIDATE", "新密碼至少 10 字", 400, rid);
         const user = await getUser(env, auth.principal.username);
@@ -295,6 +312,8 @@ export default {
       if (path === "/api/projects" && req.method === "GET") {
         const auth = await requireAuth(req, env, rid);
         if (auth.response) return auth.response;
+        if (!tokenScopeOk(auth.principal, "projects:read"))
+          return err("FORBIDDEN", "token 缺少 projects:read scope", 403, rid);
         return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
       }
 
@@ -314,14 +333,17 @@ export default {
           if (!allowed) return err("FORBIDDEN", "token scope 不足", 403, rid);
         }
         if (!sub && req.method === "GET") {
-          const migrated = await ensureMigrated(env, meta);
-          return json({ ok: true, project: publicMeta(migrated, appsOrigin(env)),
-            versions: publicVersions(migrated) });
+          // Read path never writes: legacy metas are normalized in memory;
+          // migration persists on the next write path.
+          const view = normalizeMeta(meta);
+          return json({ ok: true, project: publicMeta(view, appsOrigin(env)),
+            versions: publicVersions(view) });
         }
         if (sub === "/download" && req.method === "GET") {
           const m = normalizeMeta(meta);
+          const cur = m.versions.find((v) => v.v === m.currentVersion);
           const html = await env.APPS_KV.get(
-            meta.versions ? `html:${id}:v${m.currentVersion}` : `html:${id}`);
+            meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
           if (!html) return err("STORE", "內容暫時不可用", 503, rid);
           await audit(env, auth.principal.username, "project.download", { id });
           const safeName = (m.title || id).replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 80) || id;
@@ -334,7 +356,9 @@ export default {
         if (!sub && req.method === "PATCH") {
           const body = await readJson(req);
           const m = await ensureMigrated(env, meta);
-          if (body.expectedRev != null && Number(body.expectedRev) !== (m.rev || 1))
+          if (body.expectedRev == null)
+            return err("VALIDATE", "缺少 expectedRev", 400, rid);
+          if (Number(body.expectedRev) !== (m.rev || 1))
             return err("CONFLICT", "專案已被其他操作更新，請重新整理", 409, rid);
           if (typeof body.title === "string" && body.title.trim())
             m.title = body.title.trim().slice(0, 120);
@@ -350,8 +374,9 @@ export default {
           if (typeof body.pinned === "boolean") m.pinned = body.pinned;
           if (body.retention != null) {
             const r = Number(body.retention);
-            if (!Number.isInteger(r) || r < 1 || r > 100)
-              return err("VALIDATE", "保留版本數須為 1–100", 400, rid);
+            const cap = auth.principal.role === "admin" ? 100 : 10;
+            if (!Number.isInteger(r) || r < 1 || r > cap)
+              return err("VALIDATE", `保留版本數須為 1–${cap}`, 400, rid);
             m.retention = r;
           }
           m.rev = (m.rev || 1) + 1;
@@ -368,11 +393,20 @@ export default {
         if (sub === "/pin-version" && req.method === "POST") {
           const body = await readJson(req);
           const m = await ensureMigrated(env, meta);
+          if (body.expectedRev == null)
+            return err("VALIDATE", "缺少 expectedRev", 400, rid);
+          if (Number(body.expectedRev) !== (m.rev || 1))
+            return err("CONFLICT", "專案已被其他操作更新，請重新整理", 409, rid);
           const v = Number(body.version);
           if (!m.versions.some((x) => x.v === v))
             return err("VALIDATE", "版本不存在", 404, rid);
           const set = new Set(m.pinnedVersions || []);
-          if (body.pinned) set.add(v); else set.delete(v);
+          if (body.pinned) {
+            // Pinned versions count against the retention allowance.
+            if (!set.has(v) && set.size >= (m.retention || 3))
+              return err("VALIDATE", "釘選版本數已達保留上限，請先提高保留版本數或取消其他釘選", 400, rid);
+            set.add(v);
+          } else set.delete(v);
           m.pinnedVersions = [...set].sort((a, b) => a - b);
           m.rev = (m.rev || 1) + 1;
           m.updatedAt = new Date().toISOString();
@@ -428,7 +462,8 @@ export default {
         const r = await createBackup(env, auth.principal, {
           projectId: meta.id, note: body.note, includeVersions: !!body.includeVersions });
         if (r.error) return err(r.error[0], r.error[1], r.error[2], rid);
-        return json({ ok: true, backup: r.backup, usedBytes: r.usedBytes, quotaBytes: r.quotaBytes });
+        return json({ ok: true, backup: r.backup, usedBytes: r.usedBytes,
+          quotaBytes: r.quotaBytes, warnings: r.warnings || [] });
       }
       const bk = path.match(/^\/api\/backups\/([A-Za-z0-9_-]{16,})(\/restore|\/download)?$/);
       if (bk) {
@@ -446,6 +481,7 @@ export default {
           if (sub === "/download" && req.method === "GET") {
             const got = await readBackupPayload(env, auth.principal.username, bid);
             if (!got) return err("VALIDATE", "備份不存在", 404, rid);
+            await audit(env, auth.principal.username, "backup.download", { id: bid });
             const isBundle = !!got.payload.versions;
             return new Response(isBundle ? JSON.stringify(got.payload, null, 2) : got.payload.html, {
               headers: { "content-type": isBundle ? "application/json" : "text/html; charset=utf-8",
@@ -467,6 +503,7 @@ export default {
             return err("STORE", "備份資料損壞或遺失", 503, rid);
           if (e.message === "BACKUP_TOO_LARGE")
             return err("VALIDATE", "備份解壓後超過上限", 413, rid);
+          if (e.code === "QUOTA") return err("QUOTA", e.message, 413, rid);
           throw e;
         }
         return err("VALIDATE", "路徑不存在", 404, rid);
@@ -480,13 +517,11 @@ export default {
         if (p.token) return err("FORBIDDEN", "API token 不可存取管理端點", 403, rid);
 
         if (path === "/api/admin/tokens" && req.method === "GET") {
-          const idxRaw = await env.APPS_KV.get("apitokens:index");
-          const ids = idxRaw ? JSON.parse(idxRaw) : [];
           const tokens = [];
-          for (const hash of ids) {
-            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+          for (const name of await listAllKeys(env, "apitoken:")) {
+            const raw = await env.APPS_KV.get(name);
             if (!raw) continue;
-            const r = JSON.parse(raw);
+            let r; try { r = JSON.parse(raw); } catch { continue; }
             tokens.push({ id: r.id, name: r.name, prefix: r.prefix, owner: r.owner,
               scopes: r.scopes, createdAt: r.createdAt, expiresAt: r.expiresAt,
               lastUsedAt: r.lastUsedAt, revoked: !!r.revoked });
@@ -502,6 +537,8 @@ export default {
             .filter((x) => TOKEN_SCOPES.includes(x));
           if (!scopes.length) return err("VALIDATE", "至少選一個 scope", 400, rid);
           const days = body.expiresDays == null ? 90 : Number(body.expiresDays);
+          if (!Number.isInteger(days) || days < 1 || days > 90)
+            return err("VALIDATE", "token 到期天數須為 1–90（不可永不過期）", 400, rid);
           const bytes = crypto.getRandomValues(new Uint8Array(32));
           const token = "hta_" + btoa(String.fromCharCode(...bytes))
             .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -509,27 +546,21 @@ export default {
           const rec = { id: crypto.randomUUID(), name: String(body.name || "token").slice(0, 40),
             prefix: token.slice(0, 12), owner, scopes,
             createdAt: new Date().toISOString(), createdBy: p.username,
-            expiresAt: days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null,
+            expiresAt: new Date(Date.now() + days * 86400000).toISOString(),
             lastUsedAt: null, revoked: false };
           await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(rec));
-          const idxRaw = await env.APPS_KV.get("apitokens:index");
-          const ids = idxRaw ? JSON.parse(idxRaw) : [];
-          ids.push(hash);
-          await env.APPS_KV.put("apitokens:index", JSON.stringify(ids));
           await audit(env, p.username, "token.create", { name: rec.name, owner, scopes });
           return json({ ok: true, token, record: { ...rec } });
         }
         const tokenDel = path.match(/^\/api\/admin\/tokens\/([A-Za-z0-9-]+)$/);
         if (tokenDel && req.method === "DELETE") {
-          const idxRaw = await env.APPS_KV.get("apitokens:index");
-          const ids = idxRaw ? JSON.parse(idxRaw) : [];
-          for (const hash of ids) {
-            const raw = await env.APPS_KV.get(`apitoken:${hash}`);
+          for (const name of await listAllKeys(env, "apitoken:")) {
+            const raw = await env.APPS_KV.get(name);
             if (!raw) continue;
-            const r = JSON.parse(raw);
+            let r; try { r = JSON.parse(raw); } catch { continue; }
             if (r.id === tokenDel[1]) {
               r.revoked = true;
-              await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(r));
+              await env.APPS_KV.put(name, JSON.stringify(r));
               await audit(env, p.username, "token.revoke", { name: r.name });
               return json({ ok: true, revoked: r.id });
             }
@@ -587,29 +618,46 @@ export default {
           const raw = await env.APPS_KV.get("systembackup:last");
           return json({ ok: true, last: raw ? JSON.parse(raw) : null });
         }
-        if (path === "/api/admin/system-backup/export" && req.method === "GET") {
-          const ALLOW = ["meta:", "html:", "icon180:", "icon512:", "user:", "users:index",
+        if (path === "/api/admin/system-backup/export" && req.method === "POST") {
+          // Step-up: exporting the whole system requires re-entering the
+          // admin password, so a stolen session alone cannot exfiltrate it.
+          const body = await readJson(req);
+          const meUser = await getUser(env, p.username);
+          if (!meUser || !(await verifyPassword(env, String(body.password || ""), meUser.pw)))
+            return err("AUTH", "密碼錯誤，匯出已取消", 401, rid);
+          const ALLOW = ["meta:", "html:", "icon180:", "icon512:", "user:",
             "backup:", "backupmeta:", "backupindex:", "maintenance:config"];
-          const listed = await env.APPS_KV.list({ limit: 1000 });
           const entries = {};
-          for (const k of listed.keys) {
-            if (!ALLOW.some((pre) => k.name.startsWith(pre))) continue;
-            const v = await env.APPS_KV.get(k.name, "arrayBuffer");
+          for (const name of await listAllKeys(env, "")) {
+            if (!ALLOW.some((pre) => name.startsWith(pre))) continue;
+            const v = await env.APPS_KV.get(name, "arrayBuffer");
             if (!v) continue;
             const bytes = new Uint8Array(v);
             let text = null;
             try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch {}
-            if (text != null && !k.name.startsWith("backup:") && !k.name.startsWith("icon"))
-              entries[k.name] = { encoding: "utf8", data: text, bytes: bytes.length };
+            if (text != null && name.startsWith("user:")) {
+              // Password hashes never leave in an export; restored accounts
+              // must reset their password.
+              try {
+                const u = JSON.parse(text);
+                delete u.pw;
+                u.mustChangePassword = true;
+                text = JSON.stringify(u);
+              } catch { continue; }
+            }
+            if (text != null && !name.startsWith("backup:") && !name.startsWith("icon"))
+              entries[name] = { encoding: "utf8", data: text, bytes: bytes.length };
             else {
               let bin = "";
               for (let i = 0; i < bytes.length; i += 8192)
                 bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-              entries[k.name] = { encoding: "base64", data: btoa(bin), bytes: bytes.length };
+              entries[name] = { encoding: "base64", data: btoa(bin), bytes: bytes.length };
             }
           }
           const payload = JSON.stringify({ exportedAt: new Date().toISOString(),
-            keyCount: Object.keys(entries).length, entries });
+            version: "2.3.0", keyCount: Object.keys(entries).length, complete: true,
+            passwordHashesExcluded: true,
+            note: "user 記錄不含密碼雜湊，還原後須重設密碼", entries });
           await audit(env, p.username, "systembackup.export", { keys: Object.keys(entries).length });
           return new Response(payload, { headers: {
             "content-type": "application/json",
@@ -621,12 +669,12 @@ export default {
           return json({ ok: true, stats: await storageStats(env) });
 
         if (path === "/api/admin/audit" && req.method === "GET") {
-          const listed = await env.APPS_KV.list({ prefix: "audit:", limit: 1000 });
-          const names = listed.keys.map((k) => k.name).sort().reverse().slice(0, 50);
+          const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 50);
           const events = [];
           for (const n of names) {
             const raw = await env.APPS_KV.get(n);
-            if (raw) events.push(JSON.parse(raw));
+            if (!raw) continue;
+            try { events.push(JSON.parse(raw)); } catch {}
           }
           return json({ ok: true, events });
         }
@@ -664,9 +712,24 @@ export default {
             const guard = await guardLastAdmin(env, target, rid);
             if (guard) return guard;
             await deleteAllBackups(env, target.username);
+            // Transfer the deleted user's projects to the acting admin so
+            // ownership never dangles.
+            let transferred = 0;
+            for (const name of await listAllKeys(env, "meta:")) {
+              const raw = await env.APPS_KV.get(name);
+              if (!raw) continue;
+              let m; try { m = JSON.parse(raw); } catch { continue; }
+              if (m.owner === target.username && !m.deleted) {
+                m.owner = p.username;
+                m.rev = (m.rev || 1) + 1;
+                await saveMeta(env, m);
+                transferred++;
+              }
+            }
             await removeUser(env, target.username);
-            await audit(env, p.username, "account.delete", { username: target.username });
-            return json({ ok: true, deleted: target.username });
+            await audit(env, p.username, "account.delete",
+              { username: target.username, transferredProjects: transferred });
+            return json({ ok: true, deleted: target.username, transferredProjects: transferred });
           }
           const body = await readJson(req);
           const demoting = body.role && body.role !== "admin" && target.role === "admin";
@@ -690,7 +753,10 @@ export default {
             target.pw = await hashPassword(env, body.password);
             target.mustChangePassword = true;
           }
-          target.sessionVersion = (target.sessionVersion || 1) + 1;
+          // Only security-relevant changes revoke sessions; quota edits etc.
+          // must not log the user out everywhere.
+          if (body.password || disabling || demoting)
+            target.sessionVersion = (target.sessionVersion || 1) + 1;
           await saveUser(env, target);
           await audit(env, p.username, "account.update",
             { username: target.username, role: target.role, disabled: target.disabled });
@@ -701,7 +767,7 @@ export default {
 
       return err("VALIDATE", "路徑不存在", 404, rid);
     } catch (e) {
-      return err("STORE", "伺服器錯誤：" + e.message, 500, rid);
+      return err("STORE", "伺服器錯誤，請稍後再試", 500, rid);
     }
   },
 };

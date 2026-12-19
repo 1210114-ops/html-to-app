@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.3.0 — 2026-12-19
+
+- Full debug audit fixes: API token default-deny routing and no admin-role
+  inheritance; content edge-cache no longer sends long browser cache headers;
+  per-account project/storage quotas, retention and pin caps.
+- Server-enforced forced password change; token expiry clamped to 1-90 days;
+  concurrent-publish protection (required expectedRev, unique version blob
+  keys); prune ordering; system export paginated, password step-up, password
+  hashes excluded.
+- Backup restore completeness (all versions, 404 on missing, warnings),
+  stats flush retry, UI listener leaks, maintenance login reload, light-mode
+  and session-expiry handling. Legacy password login path removed.
+- Tests: 191 passing.
+
 ## 2.2.1 — 2026-12-19
 
 - Default version retention changed from 10 to 3 (pinned/current exempt).

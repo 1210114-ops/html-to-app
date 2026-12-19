@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v2.1.0).
+// Local test harness: mock KV, exercise both workers end to end (v2.3.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -7,21 +7,26 @@ const KV = {
   async get(k, type) {
     if (!store.has(k)) return null;
     const v = store.get(k);
-    if (type === "arrayBuffer")
-      return v instanceof Uint8Array ? v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) : v;
+    if (type === "arrayBuffer") {
+      if (v instanceof Uint8Array) return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+      const bytes = new TextEncoder().encode(String(v));
+      return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    }
     return v;
   },
   async put(k, v) { store.set(k, v); },
   async delete(k) { store.delete(k); },
-  async list({ prefix = "", limit = 1000 } = {}) {
-    const keys = [...store.keys()].filter((k) => k.startsWith(prefix)).sort()
-      .slice(0, limit).map((name) => ({ name }));
-    return { keys, list_complete: true };
+  async list({ prefix = "", limit = 1000, cursor } = {}) {
+    const all = [...store.keys()].filter((k) => k.startsWith(prefix)).sort();
+    const start = cursor ? Number(cursor) : 0;
+    const keys = all.slice(start, start + limit).map((name) => ({ name }));
+    const done = start + limit >= all.length;
+    return { keys, list_complete: done, ...(done ? {} : { cursor: String(start + limit) }) };
   },
 };
 const env = {
   APPS_KV: KV, UPLOAD_PASSWORD: "test-password", PASSWORD_PEPPER: "test-pepper",
-  LEGACY_LOGIN: "on", APPS_ORIGIN: "https://html-apps.example.workers.dev",
+APPS_ORIGIN: "https://html-apps.example.workers.dev",
 };
 let pass = 0, fail = 0;
 function check(name, cond) { console.log((cond ? "PASS" : "FAIL") + " " + name); cond ? pass++ : fail++; }
@@ -58,7 +63,8 @@ const pageText = await page.text();
 const csp = page.headers.get("content-security-policy") || "";
 check("CSP nonce, no unsafe-inline", csp.includes("nonce-") && !csp.includes("unsafe-inline"));
 check("page has no innerHTML", !pageText.includes("innerHTML"));
-const scriptBody = pageText.match(/<script nonce="[^"]+">([\s\S]*)<\/script>/)[1];
+const scriptMatches = [...pageText.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)];
+const scriptBody = scriptMatches[scriptMatches.length - 1][1];
 let scriptParses = true;
 try { new Function(scriptBody); } catch { scriptParses = false; }
 check("page script parses (no syntax error)", scriptParses);
@@ -70,7 +76,7 @@ check("admin page served", (await upload.fetch(new Request("https://u/admin"), e
 
 // --- bootstrap / setup ---
 const boot0 = await (await get("/api/bootstrap-status")).json();
-check("needsSetup initially", boot0.needsSetup === true && boot0.legacyEnabled === true);
+check("needsSetup initially", boot0.needsSetup === true && boot0.legacyEnabled === false);
 check("setup wrong legacy pw 401", (await post("/api/setup",
   { legacyPassword: "no", username: "admin", password: "admin-pass-123" })).status === 401);
 check("setup short password 400", (await post("/api/setup",
@@ -102,19 +108,10 @@ for (let i = 0; i < 5; i++) await post("/api/login", { username: "victim", passw
 check("rate limit locks after 5 fails", (await post("/api/login",
   { username: "victim", password: "bad-password" })).status === 429);
 
-// --- legacy login ---
-check("legacy wrong pw 401", (await post("/login", { password: "no" })).status === 401);
-const legacy = await post("/login", { password: "test-password" });
-check("legacy login ok + HttpOnly", legacy.status === 200 && /HttpOnly/.test(legacy.headers.get("set-cookie")));
-const legacyCookie = cookieOf(legacy);
-const legacyMe = await (await get("/api/me", legacyCookie)).json();
-check("legacy principal admin", legacyMe.principal.legacy === true && legacyMe.principal.role === "admin");
-const envNoLegacy = { ...env, LEGACY_LOGIN: "off" };
-check("legacy off rejects login", (await upload.fetch(new Request("https://u/login", {
-  method: "POST", headers: { ...H, "content-type": "application/json" },
-  body: JSON.stringify({ password: "test-password" }) }), envNoLegacy)).status === 401);
-check("legacy off rejects old cookie", (await upload.fetch(new Request("https://u/api/me",
-  { headers: { cookie: legacyCookie } }), envNoLegacy)).status === 401);
+// --- legacy login removed (2.3.0) ---
+check("legacy login route gone 404", (await post("/login", { password: "test-password" })).status === 404);
+check("legacy cookie not accepted", (await upload.fetch(new Request("https://u/api/me",
+  { headers: { cookie: "__Host-upload_auth=whatever" } }), env)).status === 401);
 
 // --- account management ---
 check("admin creates user", (await post("/api/admin/users",
@@ -193,7 +190,10 @@ check("rollback missing version 404", (await post(`/api/projects/${pid}/rollback
 
 // IDOR: another user cannot access alice's project
 await post("/api/admin/users", { username: "bob", password: "bob-pass-12345", role: "user" }, adminCookie);
-const bobCookie = cookieOf(await post("/api/login", { username: "bob", password: "bob-pass-12345" }));
+const bobLogin = await post("/api/login", { username: "bob", password: "bob-pass-12345" });
+check("mustChange blocks API 403", (await get("/api/projects", cookieOf(bobLogin))).status === 403);
+const bobCookie = cookieOf(await post("/api/change-password",
+  { current: "bob-pass-12345", next: "bob-new-pass-123" }, cookieOf(bobLogin)));
 check("IDOR detail 403", (await get(`/api/projects/${pid}`, bobCookie)).status === 403);
 check("IDOR update 403", (await uploadFile(bobCookie, htmlFile("X"), { projectId: pid })).status === 403);
 check("IDOR rollback 403", (await post(`/api/projects/${pid}/rollback`, { version: 1 }, bobCookie)).status === 403);
@@ -227,7 +227,8 @@ for (let i = 3; i <= 14; i++) {
 }
 const detail5 = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
 check("retention keeps 3 versions", detail5.versions.length === 3 && detail5.project.currentVersion === 14);
-check("pruned blob gone", !store.has(`html:${pid}:v1`) && store.has(`html:${pid}:v14`));
+check("pruned blob gone", ![...store.keys()].some((k) => k.startsWith(`html:${pid}:v1:`) || k === `html:${pid}:v1`)
+  && [...store.keys()].some((k) => k.startsWith(`html:${pid}:v14`)));
 
 // --- legacy format project + lazy migration ---
 const legacyId = "LegacyProjectId12345";
@@ -238,10 +239,10 @@ store.set(`meta:${legacyId}`, JSON.stringify({
 check("legacy project serves", (await apps.fetch(new Request(`https://a/a/${legacyId}`), env)).status === 200);
 check("legacy project user IDOR 403", (await get(`/api/projects/${legacyId}`, aliceCookie3)).status === 403);
 const legacyDetail = await (await get(`/api/projects/${legacyId}`, adminCookie)).json();
-check("lazy migration creates v1", legacyDetail.versions.length === 1 && store.has(`html:${legacyId}:v1`));
+check("detail GET does not migrate (read-only)", legacyDetail.versions.length === 1 && !store.has(`html:${legacyId}:v1`));
 const legacyUp = await uploadFile(adminCookie, htmlFile("舊專案", "legacy v2"),
   { projectId: legacyId, expectedRev: String(legacyDetail.project.rev) });
-check("legacy project update v2", legacyUp.status === 200 && (await legacyUp.json()).version === 2);
+check("legacy project update v2 + migrates", legacyUp.status === 200 && (await legacyUp.json()).version === 2 && store.has(`html:${legacyId}:v1`));
 
 // --- icon upload + inherit on update ---
 async function uploadWithIcon(cookie, fields = {}) {
@@ -287,7 +288,8 @@ const delRes = await upload.fetch(new Request(`https://u/api/projects/${iconUp.i
   { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env);
 check("delete project ok", delRes.status === 200);
 check("deleted app 410", (await apps.fetch(new Request(`https://a/a/${iconUp.id}`), env)).status === 410);
-check("deleted blobs removed", !store.has(`html:${iconUp.id}:v1`) && !store.has(`html:${iconUp.id}`));
+check("deleted blobs removed", ![...store.keys()].some((k) => k.startsWith(`html:${iconUp.id}`))
+  && !store.has(`stats:${iconUp.id}`));
 
 // logout revokes session
 await post("/api/logout", {}, bobCookie);
@@ -296,7 +298,7 @@ check("logout revokes session", (await get("/api/me", bobCookie)).status === 401
 check("delete bob", (await upload.fetch(new Request("https://u/api/admin/users/bob",
   { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env)).status === 200);
 check("deleted user cannot login", (await post("/api/login",
-  { username: "bob", password: "bob-pass-12345" })).status === 401);
+  { username: "bob", password: "bob-new-pass-123" })).status === 401);
 
 
 // --- maintenance mode + glass UI ---
@@ -373,7 +375,9 @@ const bkBundleDl = await get(`/api/backups/${(await bkVersions.json()).backup.id
 check("bundle download is JSON with versions", (await bkBundleDl.json()).versions.length >= 2);
 // IDOR: admin-created second user cannot touch alice backups
 await post("/api/admin/users", { username: "carol", password: "carol-pass-123", role: "user" }, adminCookie);
-const carolCookie = cookieOf(await post("/api/login", { username: "carol", password: "carol-pass-123" }));
+const carolLogin = await post("/api/login", { username: "carol", password: "carol-pass-123" });
+const carolCookie = cookieOf(await post("/api/change-password",
+  { current: "carol-pass-123", next: "carol-new-pass-1" }, cookieOf(carolLogin)));
 check("IDOR backup download blocked", (await get(`/api/backups/${bkId}/download`, carolCookie)).status === 404);
 check("IDOR backup delete blocked", (await upload.fetch(new Request(`https://u/api/backups/${bkId}`,
   { method: "DELETE", headers: { ...H, cookie: carolCookie } }), env)).status === 404);
@@ -384,7 +388,7 @@ const carolUp = await (await uploadFile(carolCookie, htmlFile("Carol工具", "x"
 await upload.fetch(new Request("https://u/api/admin/users/carol", { method: "PATCH",
   headers: { ...H, "content-type": "application/json", cookie: adminCookie },
   body: JSON.stringify({ backupQuotaBytes: 10 }) }), env);
-const carolCookie2 = cookieOf(await post("/api/login", { username: "carol", password: "carol-pass-123" }));
+const carolCookie2 = cookieOf(await post("/api/login", { username: "carol", password: "carol-new-pass-1" }));
 const bkQuota = await post("/api/backups", { projectId: carolUp.id }, carolCookie2);
 check("quota exceeded 409 BACKUP_QUOTA", bkQuota.status === 409
   && (await bkQuota.json()).error.code === "BACKUP_QUOTA");
@@ -415,8 +419,16 @@ check("backup audited", audit3.events.some((e) => e.action === "backup.create")
 // --- system backup export ---
 const sysStatus = await (await get("/api/admin/system-backup", adminCookie)).json();
 check("system backup status endpoint", sysStatus.ok === true && "last" in sysStatus);
-check("system backup export admin only", (await get("/api/admin/system-backup/export", aliceCookie3)).status === 403);
-const sysExport = await (await get("/api/admin/system-backup/export", adminCookie)).json();
+check("system backup export admin only", (await post("/api/admin/system-backup/export",
+  { password: "alice-new-pass-1" }, aliceCookie3)).status === 403);
+check("system export wrong password 401", (await post("/api/admin/system-backup/export",
+  { password: "wrong-password" }, adminCookie)).status === 401);
+check("system export GET gone 404", (await get("/api/admin/system-backup/export", adminCookie)).status === 404);
+const sysExport = await (await post("/api/admin/system-backup/export",
+  { password: "admin-pass-123" }, adminCookie)).json();
+check("system export complete + no pw hashes", sysExport.complete === true
+  && sysExport.passwordHashesExcluded === true
+  && !JSON.stringify(sysExport.entries).includes("PBKDF2"));
 const sysKeys = Object.keys(sysExport.entries);
 check("system export whitelist excludes session/ratelimit/audit",
   sysKeys.length > 0 && !sysKeys.some((k) => k.startsWith("session:") || k.startsWith("ratelimit:") || k.startsWith("audit:"))
@@ -454,7 +466,11 @@ await patch170({ expiresAt: null });
 check("expiry cleared content 200", (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
 // pin v1, shrink retention to 2, publish more versions -> v1 survives
 const oldestV = Math.min(...(await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).versions.map((v) => v.v));
-await post(`/api/projects/${pid}/pin-version`, { version: oldestV, pinned: true }, aliceCookie3);
+const pinRev = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project.rev;
+check("pin-version without rev 400", (await post(`/api/projects/${pid}/pin-version`,
+  { version: oldestV, pinned: true }, aliceCookie3)).status === 400);
+await post(`/api/projects/${pid}/pin-version`,
+  { version: oldestV, pinned: true, expectedRev: pinRev }, aliceCookie3);
 await patch170({ retention: 2 });
 for (let i = 0; i < 4; i++) {
   const cur = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project;
@@ -495,7 +511,7 @@ delete globalThis.caches;
 
 
 // --- 2.1.0: API token + publish + UX ---
-check("templates do not break page script", (pageText.match(/<\/script>/g) || []).length === 1);
+check("templates do not break page script", (pageText.match(/<\/script>/g) || []).length === 2);
 check("UX 2.1 UI present", pageText.includes("function skeletonCards") && pageText.includes("function attachPullRefresh") && pageText.includes("範本")
   && pageText.includes("Agent API Token"));
 const tokRes = await post("/api/admin/tokens",
@@ -512,9 +528,14 @@ const pubData = await pub.json();
 check("token publish", pub.status === 200 && !!pubData.id);
 const pub2 = await upload.fetch(new Request("https://u/api/publish", {
   method: "POST", headers: { "content-type": "application/json", ...bearer, "idempotency-key": "k1" },
+  body: JSON.stringify({ html: "<html><head><title>AgentPub</title></head><body>x</body></html>" }),
+}), env);
+check("publish idempotent same payload", (await pub2.json()).id === pubData.id);
+const pub3 = await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...bearer, "idempotency-key": "k1" },
   body: JSON.stringify({ html: "<html><head><title>Other</title></head><body>y</body></html>" }),
 }), env);
-check("publish idempotent", (await pub2.json()).id === pubData.id);
+check("idempotency different payload 409", pub3.status === 409);
 check("token blocked from admin", (await upload.fetch(new Request("https://u/api/admin/stats",
   { headers: bearer }), env)).status === 403);
 check("token blocked from delete", (await upload.fetch(new Request(`https://u/api/projects/${pubData.id}`,
@@ -534,6 +555,142 @@ check("5MB upload accepted", (await uploadFile(aliceCookie3,
 const tooBig = "<html><body>" + "x".repeat(11 * 1024 * 1024) + "</body></html>";
 check("11MB upload rejected 413", (await uploadFile(aliceCookie3,
   new File([tooBig], "big.html", { type: "text/html" }))).status === 413);
+
+// --- 2.3.0: debug-fix regressions ---
+check("healthz version 2.3.0", (await (await upload.fetch(
+  new Request("https://u/healthz"), env)).json()).version === "2.3.0");
+check("UI fix markers", pageText.includes("pullState.registered")
+  && pageText.includes("clearTimeout(timer)") && pageText.includes("AbortController")
+  && pageText.includes('html[data-theme="light"] #fab')
+  && pageText.includes("suppressClickUntil") && pageText.includes("v2.3.0"));
+
+// token default-deny + no admin inheritance
+const roTok = await (await post("/api/admin/tokens",
+  { name: "ro", owner: "alice", scopes: ["projects:read"], expiresDays: 30 }, adminCookie)).json();
+const roBearer = { authorization: "Bearer " + roTok.token };
+check("read token cannot publish", (await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...roBearer },
+  body: JSON.stringify({ html: "<html><body>x</body></html>" }) }), env)).status === 403);
+check("read token cannot upload", (await upload.fetch(new Request("https://u/upload", {
+  method: "POST", headers: { ...H, ...roBearer }, body: new FormData() }), env)).status === 403);
+check("read token cannot backups", (await upload.fetch(new Request("https://u/api/backups",
+  { headers: roBearer }), env)).status === 403);
+check("read token cannot delete via /a", (await upload.fetch(new Request(`https://u/a/${pid}`,
+  { method: "DELETE", headers: roBearer }), env)).status === 403);
+check("read token can list own", (await upload.fetch(new Request("https://u/api/projects",
+  { headers: roBearer }), env)).status === 200);
+const admTok = await (await post("/api/admin/tokens",
+  { name: "adm", owner: "admin", scopes: ["projects:read", "projects:write"], expiresDays: 30 },
+  adminCookie)).json();
+const admBearer = { authorization: "Bearer " + admTok.token };
+check("admin token cannot read others project", (await upload.fetch(
+  new Request(`https://u/api/projects/${pid}`, { headers: admBearer }), env)).status === 403);
+const admTokList = await (await upload.fetch(new Request("https://u/api/projects",
+  { headers: admBearer }), env)).json();
+check("admin token list excludes others", !admTokList.projects.some((x) => x.id === pid));
+check("token expiry 0 rejected", (await post("/api/admin/tokens",
+  { name: "x", owner: "alice", scopes: ["projects:read"], expiresDays: 0 }, adminCookie)).status === 400);
+check("token expiry 91 rejected", (await post("/api/admin/tokens",
+  { name: "x", owner: "alice", scopes: ["projects:read"], expiresDays: 91 }, adminCookie)).status === 400);
+
+// retention cap by role + PATCH rev required
+check("PATCH without rev 400", (await patchReq(`/api/projects/${pid}`,
+  { pinned: false }, aliceCookie3)).status === 400);
+check("user retention >10 rejected", (await patch170({ retention: 50 })).status === 400);
+const admProj = await (await uploadFile(adminCookie, htmlFile("AdmProj"))).json();
+check("admin retention 50 ok", (await patchReq(`/api/projects/${admProj.id}`,
+  { retention: 50, expectedRev: 1 }, adminCookie)).status === 200);
+
+// publish update requires expectedRev; non-string title normalized
+check("publish update without rev 409", (await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...admBearer },
+  body: JSON.stringify({ projectId: admProj.id, html: "<html><body>y</body></html>" }) }), env)).status === 409);
+const weirdTitle = await upload.fetch(new Request("https://u/api/publish", {
+  method: "POST", headers: { "content-type": "application/json", ...admBearer },
+  body: JSON.stringify({ html: "<html><head><title>WT</title></head><body>z</body></html>",
+    title: { evil: 1 }, note: 42 }) }), env);
+check("publish non-string title ok", weirdTitle.status === 200
+  && (await apps.fetch(new Request(`https://a/a/${(await weirdTitle.json()).id}`), env)).status === 200);
+
+// quota: seed 100 projects for a fresh user
+await post("/api/admin/users", { username: "quota", password: "quota-pass-123", role: "user" }, adminCookie);
+const quotaLogin = await post("/api/login", { username: "quota", password: "quota-pass-123" });
+const quotaCookie = cookieOf(await post("/api/change-password",
+  { current: "quota-pass-123", next: "quota-new-pass-1" }, cookieOf(quotaLogin)));
+for (let i = 0; i < 100; i++) {
+  const qid = "QuotaProject" + String(i).padStart(8, "0");
+  store.set(`meta:${qid}`, JSON.stringify({ id: qid, title: "q", owner: "quota",
+    currentVersion: 1, rev: 1, deleted: false,
+    versions: [{ v: 1, size: 10, sha256: "a".repeat(64) }] }));
+}
+check("project count quota 413", (await uploadFile(quotaCookie, htmlFile("Over"))).status === 413);
+
+// backup: missing restore 404, quota 0 disables, version history restore
+check("restore missing backup 404", (await post("/api/backups/AAAAAAAAAAAAAAAAAAAAAA/restore",
+  { mode: "new" }, aliceCookie3)).status === 404);
+await upload.fetch(new Request("https://u/api/admin/users/alice", { method: "PATCH",
+  headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ backupQuotaBytes: 0 }) }), env);
+check("quota patch does not logout user", (await get("/api/me", aliceCookie3)).status === 200);
+check("backup quota 0 means disabled", (await (await get("/api/backups", aliceCookie3)).json()).quotaBytes === 0);
+await upload.fetch(new Request("https://u/api/admin/users/alice", { method: "PATCH",
+  headers: { ...H, "content-type": "application/json", cookie: adminCookie },
+  body: JSON.stringify({ backupQuotaBytes: 10485760 }) }), env);
+const bkHist = await (await post("/api/backups",
+  { projectId: pid, includeVersions: true }, aliceCookie3)).json();
+const bkHistRestore = await (await post(`/api/backups/${bkHist.backup.id}/restore`,
+  { mode: "new" }, aliceCookie3)).json();
+const histDetail = await (await get(`/api/projects/${bkHistRestore.project.id}`, aliceCookie3)).json();
+check("restore brings back version history", histDetail.versions.length >= 2);
+
+// overwrite restore clears disabled/expired
+await patch170({ disabled: true, expiresAt: new Date(Date.now() - 1000).toISOString() });
+const revDis = (await (await get(`/api/projects/${pid}`, aliceCookie3)).json()).project.rev;
+const bkRevive = await post(`/api/backups/${bkHist.backup.id}/restore`,
+  { mode: "overwrite", expectedRev: revDis }, aliceCookie3);
+check("overwrite restore revives link", bkRevive.status === 200
+  && (await apps.fetch(new Request(`https://a/a/${pid}`), env)).status === 200);
+
+// corrupt meta does not break listing
+store.set("meta:CorruptProject123456", "{not json");
+check("corrupt meta tolerated in list", (await get("/api/projects", adminCookie)).status === 200);
+store.delete("meta:CorruptProject123456");
+
+// account-level rate limit across IPs
+for (let i = 0; i < 5; i++)
+  await post("/api/login", { username: "victim2", password: "bad-password" },
+    null, { "cf-connecting-ip": "10.0.0." + i });
+check("account rate limit across IPs", (await post("/api/login",
+  { username: "victim2", password: "bad-password" },
+  null, { "cf-connecting-ip": "10.9.9.9" })).status === 429);
+
+// delete user transfers projects to admin
+await post("/api/admin/users", { username: "dave", password: "dave-pass-1234", role: "user" }, adminCookie);
+const daveLogin = await post("/api/login", { username: "dave", password: "dave-pass-1234" });
+const daveCookie = cookieOf(await post("/api/change-password",
+  { current: "dave-pass-1234", next: "dave-new-pass-12" }, cookieOf(daveLogin)));
+const daveProj = await (await uploadFile(daveCookie, htmlFile("DaveProj"))).json();
+const daveDel = await (await upload.fetch(new Request("https://u/api/admin/users/dave",
+  { method: "DELETE", headers: { ...H, cookie: adminCookie } }), env)).json();
+check("delete user transfers projects", daveDel.transferredProjects >= 1
+  && JSON.parse(store.get(`meta:${daveProj.id}`)).owner === "admin");
+
+// edge cache hit must not leak long max-age to browser; icon no-cache
+const cacheStore2 = new Map();
+globalThis.caches = { default: {
+  async match(k) { const v = cacheStore2.get(k.url); return v ? v.clone() : null; },
+  async put(k, v) { cacheStore2.set(k.url, v); },
+} };
+const ctx230 = { waits: [], waitUntil(p) { this.waits.push(p); } };
+await apps.fetch(new Request(`https://a/a/${pid}`), env, ctx230);
+await Promise.all(ctx230.waits);
+const hitRes = await apps.fetch(new Request(`https://a/a/${pid}`), env, ctx230);
+check("edge hit returns no-cache to browser",
+  hitRes.headers.get("cache-control") === "no-cache");
+delete globalThis.caches;
+const iconRes = await apps.fetch(new Request(`https://a/a/${pid}/icon.png`), env);
+check("icon cache-control no-cache", iconRes.headers.get("cache-control") === "no-cache");
+
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

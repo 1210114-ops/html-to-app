@@ -10,7 +10,11 @@ export async function getMaintenance(env, fresh = false) {
   try {
     const raw = await env.APPS_KV.get("maintenance:config");
     if (raw) cfg = JSON.parse(raw);
-  } catch { cfg = null; }
+  } catch {
+    // Fail-open but do not cache the failure: a transient KV error must not
+    // extend the open window for another cache period.
+    return null;
+  }
   cache = { at: Date.now(), cfg };
   return cfg;
 }
@@ -30,8 +34,9 @@ export function publicMaintenance(cfg) {
     active,
     contentMaintenance: !!(active && cfg.contentMaintenance),
     message: active ? (cfg.message || "") : "",
-    startsAt: cfg ? cfg.startsAt || null : null,
-    endsAt: cfg ? cfg.endsAt || null : null,
+    // Schedule is only public while maintenance is actually active.
+    startsAt: active ? cfg.startsAt || null : null,
+    endsAt: active ? cfg.endsAt || null : null,
   };
 }
 
