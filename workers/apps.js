@@ -130,13 +130,23 @@ export default {
         if (sub === "/icon-512.png") return err("VALIDATE", "路徑不存在", 404, rid);
         return iconResponse();
       }
-      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
-      if (!html) return err("STORE", "內容暫時不可用，請稍後再試", 503, rid);
       const etag = `"${((cur && cur.sha256) || meta.sha256).slice(0, 16)}-v${meta.currentVersion || 1}"`;
       if (req.headers.get("if-none-match") === etag)
         return new Response(null, { status: 304, headers: { etag } });
       if (req.method === "GET") countOpen(env, ctx, id);
-      return new Response(injectMeta(html, { id, title: meta.title }), {
+      // Edge cache keyed by content identity: a new version/rollback has a
+      // different key, so stale HTML can never be served. Meta (disabled /
+      // expired / deleted) is still checked above on every request.
+      const cacheKey = new Request(
+        `https://cache.internal/a/${id}/${meta.currentVersion || 1}/${((cur && cur.sha256) || meta.sha256 || "").slice(0, 16)}`);
+      const cache = typeof caches !== "undefined" ? caches.default : null;
+      if (cache && req.method === "GET") {
+        const hit = await cache.match(cacheKey).catch(() => null);
+        if (hit) return hit;
+      }
+      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
+      if (!html) return err("STORE", "內容暫時不可用，請稍後再試", 503, rid);
+      const res = new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-cache",
@@ -145,6 +155,12 @@ export default {
           "referrer-policy": "no-referrer",
         },
       });
+      if (cache && req.method === "GET" && ctx && ctx.waitUntil) {
+        const toCache = res.clone();
+        toCache.headers.set("cache-control", "public, max-age=86400");
+        ctx.waitUntil(cache.put(cacheKey, toCache).catch(() => {}));
+      }
+      return res;
     } catch (e) {
       return err("STORE", "伺服器錯誤：" + e.message, 500, rid);
     }

@@ -223,13 +223,21 @@ var apps_default = {
         if (sub === "/icon-512.png") return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
         return iconResponse();
       }
-      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
-      if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
       const etag = `"${(cur && cur.sha256 || meta.sha256).slice(0, 16)}-v${meta.currentVersion || 1}"`;
       if (req.headers.get("if-none-match") === etag)
         return new Response(null, { status: 304, headers: { etag } });
       if (req.method === "GET") countOpen(env, ctx, id);
-      return new Response(injectMeta(html, { id, title: meta.title }), {
+      const cacheKey = new Request(
+        `https://cache.internal/a/${id}/${meta.currentVersion || 1}/${(cur && cur.sha256 || meta.sha256 || "").slice(0, 16)}`
+      );
+      const cache2 = typeof caches !== "undefined" ? caches.default : null;
+      if (cache2 && req.method === "GET") {
+        const hit = await cache2.match(cacheKey).catch(() => null);
+        if (hit) return hit;
+      }
+      const html = await env.APPS_KV.get(meta.versions ? `html:${id}:v${meta.currentVersion}` : `html:${id}`);
+      if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 503, rid);
+      const res = new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-cache",
@@ -238,6 +246,13 @@ var apps_default = {
           "referrer-policy": "no-referrer"
         }
       });
+      if (cache2 && req.method === "GET" && ctx && ctx.waitUntil) {
+        const toCache = res.clone();
+        toCache.headers.set("cache-control", "public, max-age=86400");
+        ctx.waitUntil(cache2.put(cacheKey, toCache).catch(() => {
+        }));
+      }
+      return res;
     } catch (e) {
       return err("STORE", "\u4F3A\u670D\u5668\u932F\u8AA4\uFF1A" + e.message, 500, rid);
     }

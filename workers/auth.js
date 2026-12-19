@@ -41,6 +41,7 @@ export async function hashPassword(env, password) {
   return { algo: "PBKDF2-SHA256", iterations: PBKDF2_ITERATIONS, salt: b64(salt), hash: b64(hash) };
 }
 
+export const needsRehash = (stored) => !stored || (stored.iterations || 0) < PBKDF2_ITERATIONS;
 export async function verifyPassword(env, password, stored) {
   if (!env.PASSWORD_PEPPER || !stored) {
     // Dummy work to keep timing similar for unknown users / missing config.

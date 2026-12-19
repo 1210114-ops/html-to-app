@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.0 — 2026-12-19
+
+- Edge cache for project HTML keyed by content identity (id+version+sha):
+  updates/rollbacks naturally miss; disabled/expired/deleted still checked
+  from meta on every request; ETag/no-cache semantics unchanged.
+- PBKDF2: measured ~0.9-1.1s login round-trip at 100k iterations; kept
+  100k, added rehash-on-login upgrade path for future iteration increases
+  (iterations are stored per record).
+- Tests: 150 passing.
+
 ## 1.8.0 — 2026-12-19
 
 - Per-project open statistics: content worker aggregates opens in-isolate

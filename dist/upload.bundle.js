@@ -90,6 +90,7 @@ async function hashPassword(env, password) {
   const hash = await pbkdf2(password, salt, PBKDF2_ITERATIONS, env.PASSWORD_PEPPER);
   return { algo: "PBKDF2-SHA256", iterations: PBKDF2_ITERATIONS, salt: b64(salt), hash: b64(hash) };
 }
+var needsRehash = (stored) => !stored || (stored.iterations || 0) < PBKDF2_ITERATIONS;
 async function verifyPassword(env, password, stored) {
   if (!env.PASSWORD_PEPPER || !stored) {
     await pbkdf2(password || "", new Uint8Array(16), PBKDF2_ITERATIONS, env.PASSWORD_PEPPER || "x");
@@ -1695,7 +1696,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.8.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.9.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {
@@ -1770,6 +1771,7 @@ var upload_default = {
           return err("AUTH", "\u5E33\u865F\u6216\u5BC6\u78BC\u932F\u8AA4", 401, rid);
         }
         await clearLoginFailures(req, env, name);
+        if (needsRehash(user.pw)) user.pw = await hashPassword(env, String(password || ""));
         user.lastLoginAt = (/* @__PURE__ */ new Date()).toISOString();
         await saveUser(env, user);
         await audit(env, name, "login.ok", {});

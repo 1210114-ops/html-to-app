@@ -5,7 +5,7 @@ import {
   newAppId, relativeRefWarnings,
 } from "./shared.js";
 import {
-  hashPassword, verifyPassword, validUsername, validPassword, getUser,
+  hashPassword, verifyPassword, needsRehash, validUsername, validPassword, getUser,
   listUsernames, saveUser, removeUser, publicUser, audit, createSession,
   destroySession, clearCookies, legacyEnabled, legacyPasswordOk, legacyCookie,
   requireAuth, canAccessProject, rateLimitState, recordLoginFailure,
@@ -122,7 +122,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.8.0", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.9.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -184,6 +184,7 @@ export default {
           return err("AUTH", "帳號或密碼錯誤", 401, rid);
         }
         await clearLoginFailures(req, env, name);
+        if (needsRehash(user.pw)) user.pw = await hashPassword(env, String(password || ""));
         user.lastLoginAt = new Date().toISOString();
         await saveUser(env, user);
         await audit(env, name, "login.ok", {});
