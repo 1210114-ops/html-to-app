@@ -219,7 +219,14 @@ export async function listProjects(env, principal, appsOrigin) {
     const meta = JSON.parse(raw);
     if (meta.deleted) continue;
     if (!canAccessProject(principal, meta)) continue;
-    out.push(publicMeta(meta, appsOrigin));
+    const pm = publicMeta(meta, appsOrigin);
+    try {
+      const rawStats = await env.APPS_KV.get(`stats:${meta.id}`);
+      const st = rawStats ? JSON.parse(rawStats) : null;
+      pm.opens = st ? st.opens || 0 : 0;
+      pm.lastOpenAt = st ? st.lastOpenAt : null;
+    } catch { pm.opens = 0; pm.lastOpenAt = null; }
+    out.push(pm);
   }
   out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return out;
@@ -245,8 +252,16 @@ export async function storageStats(env) {
     const owner = meta.owner || "(legacy)";
     byOwner[owner] = (byOwner[owner] || 0) + ownerBytes;
   }
+  let totalOpens = 0;
+  try {
+    const statKeys = await env.APPS_KV.list({ prefix: "stats:", limit: 1000 });
+    for (const k of statKeys.keys) {
+      const raw = await env.APPS_KV.get(k.name);
+      if (raw) totalOpens += JSON.parse(raw).opens || 0;
+    }
+  } catch {}
   return {
-    projects, versions, htmlBytes, iconBytes,
+    projects, versions, htmlBytes, iconBytes, totalOpens,
     totalBytes: htmlBytes + iconBytes,
     quotaBytes: 1024 * 1024 * 1024, byOwner,
     note: "估算值：依 meta 記錄加總，不含 KV 內部開銷與其他用途 key",

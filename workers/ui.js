@@ -261,7 +261,8 @@ function projectCard(p) {
   else if (p.expiresAt) titleRow.append(el("span", "badge", "到期 " + fmtTime(p.expiresAt)));
   for (const t of p.tags || []) titleRow.append(el("span", "badge tag", t));
   grow.append(titleRow, el("div", "muted",
-    "v" + p.currentVersion + " · " + fmtBytes(p.size) + " · " + (p.owner || "舊專案") + " · " + fmtTime(p.updatedAt)));
+    "v" + p.currentVersion + " · " + fmtBytes(p.size) + " · " + (p.owner || "舊專案") + " · " + fmtTime(p.updatedAt)
+    + " · 開啟 " + (p.opens || 0) + " 次"));
   const actions = el("div", "actions");
   const open = btn("開啟", "small", () => window.open(p.url, "_blank"));
   const copy = btn("複製連結", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "已複製"; });
@@ -460,7 +461,7 @@ async function renderOverview() {
   const gauge = el("div", "gauge"); const fill = el("div"); fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
   const grid = el("div", "stat-grid");
   for (const [label, value] of [["專案", s.projects], ["版本總數", s.versions],
-      ["HTML 總量", fmtBytes(s.htmlBytes)], ["圖標總量", fmtBytes(s.iconBytes)]]) {
+      ["HTML 總量", fmtBytes(s.htmlBytes)], ["圖標總量", fmtBytes(s.iconBytes)], ["總開啟次數", s.totalOpens || 0]]) {
     const st = el("div", "stat"); st.append(el("b", "", String(value)), el("span", "muted", label)); grid.append(st);
   }
   card.append(el("h2", "", "儲存空間"), gauge,
@@ -468,8 +469,18 @@ async function renderOverview() {
     el("h3", "", "各使用者用量"),
     ...Object.entries(s.byOwner).map(([o, b]) => el("div", "row", o + "：" + fmtBytes(b))));
   const auditCard = el("div", "card");
-  auditCard.append(el("h2", "", "最近活動"),
-    ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action)) : [el("p", "muted", "尚無紀錄")]));
+  const auditBody = el("div");
+  auditBody.hidden = true;
+  auditBody.append(...(audit.length
+    ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action
+        + (e.detail ? " · " + JSON.stringify(e.detail) : "")))
+    : [el("p", "muted", "尚無紀錄")]));
+  const auditToggle = btn("最近活動（" + audit.length + " 筆）▸ 點擊展開", "small", () => {
+    auditBody.hidden = !auditBody.hidden;
+    auditToggle.textContent = "最近活動（" + audit.length + " 筆）"
+      + (auditBody.hidden ? "▸ 點擊展開" : "▾ 點擊收合");
+  });
+  auditCard.append(auditToggle, auditBody);
   app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), auditCard);
 }
 

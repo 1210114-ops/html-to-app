@@ -494,7 +494,17 @@ async function listProjects(env, principal2, appsOrigin2) {
     const meta = JSON.parse(raw);
     if (meta.deleted) continue;
     if (!canAccessProject(principal2, meta)) continue;
-    out.push(publicMeta(meta, appsOrigin2));
+    const pm = publicMeta(meta, appsOrigin2);
+    try {
+      const rawStats = await env.APPS_KV.get(`stats:${meta.id}`);
+      const st = rawStats ? JSON.parse(rawStats) : null;
+      pm.opens = st ? st.opens || 0 : 0;
+      pm.lastOpenAt = st ? st.lastOpenAt : null;
+    } catch {
+      pm.opens = 0;
+      pm.lastOpenAt = null;
+    }
+    out.push(pm);
   }
   out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return out;
@@ -519,11 +529,21 @@ async function storageStats(env) {
     const owner = meta.owner || "(legacy)";
     byOwner[owner] = (byOwner[owner] || 0) + ownerBytes;
   }
+  let totalOpens = 0;
+  try {
+    const statKeys = await env.APPS_KV.list({ prefix: "stats:", limit: 1e3 });
+    for (const k of statKeys.keys) {
+      const raw = await env.APPS_KV.get(k.name);
+      if (raw) totalOpens += JSON.parse(raw).opens || 0;
+    }
+  } catch {
+  }
   return {
     projects,
     versions,
     htmlBytes,
     iconBytes,
+    totalOpens,
     totalBytes: htmlBytes + iconBytes,
     quotaBytes: 1024 * 1024 * 1024,
     byOwner,
@@ -791,7 +811,8 @@ function projectCard(p) {
   else if (p.expiresAt) titleRow.append(el("span", "badge", "\u5230\u671F " + fmtTime(p.expiresAt)));
   for (const t of p.tags || []) titleRow.append(el("span", "badge tag", t));
   grow.append(titleRow, el("div", "muted",
-    "v" + p.currentVersion + " \xB7 " + fmtBytes(p.size) + " \xB7 " + (p.owner || "\u820A\u5C08\u6848") + " \xB7 " + fmtTime(p.updatedAt)));
+    "v" + p.currentVersion + " \xB7 " + fmtBytes(p.size) + " \xB7 " + (p.owner || "\u820A\u5C08\u6848") + " \xB7 " + fmtTime(p.updatedAt)
+    + " \xB7 \u958B\u555F " + (p.opens || 0) + " \u6B21"));
   const actions = el("div", "actions");
   const open = btn("\u958B\u555F", "small", () => window.open(p.url, "_blank"));
   const copy = btn("\u8907\u88FD\u9023\u7D50", "small", async () => { await navigator.clipboard.writeText(p.url); copy.textContent = "\u5DF2\u8907\u88FD"; });
@@ -990,7 +1011,7 @@ async function renderOverview() {
   const gauge = el("div", "gauge"); const fill = el("div"); fill.style.width = Math.max(pct, 0.5) + "%"; gauge.append(fill);
   const grid = el("div", "stat-grid");
   for (const [label, value] of [["\u5C08\u6848", s.projects], ["\u7248\u672C\u7E3D\u6578", s.versions],
-      ["HTML \u7E3D\u91CF", fmtBytes(s.htmlBytes)], ["\u5716\u6A19\u7E3D\u91CF", fmtBytes(s.iconBytes)]]) {
+      ["HTML \u7E3D\u91CF", fmtBytes(s.htmlBytes)], ["\u5716\u6A19\u7E3D\u91CF", fmtBytes(s.iconBytes)], ["\u7E3D\u958B\u555F\u6B21\u6578", s.totalOpens || 0]]) {
     const st = el("div", "stat"); st.append(el("b", "", String(value)), el("span", "muted", label)); grid.append(st);
   }
   card.append(el("h2", "", "\u5132\u5B58\u7A7A\u9593"), gauge,
@@ -998,8 +1019,18 @@ async function renderOverview() {
     el("h3", "", "\u5404\u4F7F\u7528\u8005\u7528\u91CF"),
     ...Object.entries(s.byOwner).map(([o, b]) => el("div", "row", o + "\uFF1A" + fmtBytes(b))));
   const auditCard = el("div", "card");
-  auditCard.append(el("h2", "", "\u6700\u8FD1\u6D3B\u52D5"),
-    ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " \xB7 " + e.actor + " \xB7 " + e.action)) : [el("p", "muted", "\u5C1A\u7121\u7D00\u9304")]));
+  const auditBody = el("div");
+  auditBody.hidden = true;
+  auditBody.append(...(audit.length
+    ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " \xB7 " + e.actor + " \xB7 " + e.action
+        + (e.detail ? " \xB7 " + JSON.stringify(e.detail) : "")))
+    : [el("p", "muted", "\u5C1A\u7121\u7D00\u9304")]));
+  const auditToggle = btn("\u6700\u8FD1\u6D3B\u52D5\uFF08" + audit.length + " \u7B46\uFF09\u25B8 \u9EDE\u64CA\u5C55\u958B", "small", () => {
+    auditBody.hidden = !auditBody.hidden;
+    auditToggle.textContent = "\u6700\u8FD1\u6D3B\u52D5\uFF08" + audit.length + " \u7B46\uFF09"
+      + (auditBody.hidden ? "\u25B8 \u9EDE\u64CA\u5C55\u958B" : "\u25BE \u9EDE\u64CA\u6536\u5408");
+  });
+  auditCard.append(auditToggle, auditBody);
   app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), auditCard);
 }
 
@@ -1664,7 +1695,7 @@ var upload_default = {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.7.0", time: (/* @__PURE__ */ new Date()).toISOString() });
+        return json({ ok: true, service: "upload", version: "1.8.0", time: (/* @__PURE__ */ new Date()).toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
       if (path === "/api/bootstrap-status" && req.method === "GET") {

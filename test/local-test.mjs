@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.7.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.8.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -463,6 +463,18 @@ for (let i = 0; i < 4; i++) {
 const afterPin = await (await get(`/api/projects/${pid}`, aliceCookie3)).json();
 check("pinned version survives pruning", afterPin.versions.some((v) => v.v === oldestV && v.pinned)
   && afterPin.versions.length <= 4);
+
+
+// --- 1.8.0: open stats + audit collapsible ---
+check("audit collapsible UI", pageText.includes("點擊展開"));
+const ctx180 = { waits: [], waitUntil(p) { this.waits.push(p); } };
+for (let i = 0; i < 25; i++)
+  await apps.fetch(new Request(`https://a/a/${pid}`), env, ctx180);
+await Promise.all(ctx180.waits);
+const statsRaw = store.get(`stats:${pid}`);
+check("open stats flushed", !!statsRaw && JSON.parse(statsRaw).opens >= 15);
+const list180 = (await (await get("/api/projects", aliceCookie3)).json()).projects;
+check("project list carries opens", list180.find((p) => p.id === pid).opens >= 15);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

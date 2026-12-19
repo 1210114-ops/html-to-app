@@ -142,8 +142,32 @@ function iconResponse() {
   const bytes = Uint8Array.from(atob(ICON_PNG_B64), (c) => c.charCodeAt(0));
   return new Response(bytes, { headers: ICON_HEADERS });
 }
+var pendingOpens = /* @__PURE__ */ new Map();
+var lastFlush = Date.now();
+async function flushOpens(env) {
+  if (!pendingOpens.size) return;
+  const batch = [...pendingOpens.entries()];
+  pendingOpens.clear();
+  lastFlush = Date.now();
+  for (const [id, n] of batch) {
+    try {
+      const raw = await env.APPS_KV.get(`stats:${id}`);
+      const cur = raw ? JSON.parse(raw) : { opens: 0, lastOpenAt: null };
+      cur.opens = (cur.opens || 0) + n;
+      cur.lastOpenAt = (/* @__PURE__ */ new Date()).toISOString();
+      await env.APPS_KV.put(`stats:${id}`, JSON.stringify(cur));
+    } catch {
+    }
+  }
+}
+function countOpen(env, ctx, id) {
+  pendingOpens.set(id, (pendingOpens.get(id) || 0) + 1);
+  const total = [...pendingOpens.values()].reduce((a, b) => a + b, 0);
+  if ((total >= 20 || Date.now() - lastFlush > 6e4) && ctx && ctx.waitUntil)
+    ctx.waitUntil(flushOpens(env));
+}
 var apps_default = {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const rid = newRequestId();
     if (req.method !== "GET" && req.method !== "HEAD")
@@ -204,6 +228,7 @@ var apps_default = {
       const etag = `"${(cur && cur.sha256 || meta.sha256).slice(0, 16)}-v${meta.currentVersion || 1}"`;
       if (req.headers.get("if-none-match") === etag)
         return new Response(null, { status: 304, headers: { etag } });
+      if (req.method === "GET") countOpen(env, ctx, id);
       return new Response(injectMeta(html, { id, title: meta.title }), {
         headers: {
           "content-type": "text/html; charset=utf-8",

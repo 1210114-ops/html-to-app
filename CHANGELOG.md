@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0 — 2026-12-19
+
+- Per-project open statistics: content worker aggregates opens in-isolate
+  and flushes to KV periodically (no per-request KV writes, no IP logging);
+  counts are coarse. Project cards show opens, overview shows the total.
+- Recent-activity log in the overview is collapsed by default and expands
+  on click with full details.
+- Tests: 147 passing.
+
 ## 1.7.0 — 2026-12-19
 
 - Paste-code upload: paste HTML directly instead of choosing a file.
