@@ -122,7 +122,7 @@ export default {
     const path = url.pathname;
     try {
       if (path === "/healthz")
-        return json({ ok: true, service: "upload", version: "1.4.2", time: new Date().toISOString() });
+        return json({ ok: true, service: "upload", version: "1.5.0", time: new Date().toISOString() });
       if ((path === "/" || path === "/admin") && req.method === "GET")
         return pageResponse(env);
 
@@ -425,6 +425,40 @@ export default {
           const okDel = await deleteBackup(env, p.username, adminBk[1], adminBk[2]);
           if (!okDel) return err("VALIDATE", "備份不存在", 404, rid);
           return json({ ok: true, deleted: adminBk[2] });
+        }
+
+        if (path === "/api/admin/system-backup" && req.method === "GET") {
+          const raw = await env.APPS_KV.get("systembackup:last");
+          return json({ ok: true, last: raw ? JSON.parse(raw) : null });
+        }
+        if (path === "/api/admin/system-backup/export" && req.method === "GET") {
+          const ALLOW = ["meta:", "html:", "icon180:", "icon512:", "user:", "users:index",
+            "backup:", "backupmeta:", "backupindex:", "maintenance:config"];
+          const listed = await env.APPS_KV.list({ limit: 1000 });
+          const entries = {};
+          for (const k of listed.keys) {
+            if (!ALLOW.some((pre) => k.name.startsWith(pre))) continue;
+            const v = await env.APPS_KV.get(k.name, "arrayBuffer");
+            if (!v) continue;
+            const bytes = new Uint8Array(v);
+            let text = null;
+            try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch {}
+            if (text != null && !k.name.startsWith("backup:") && !k.name.startsWith("icon"))
+              entries[k.name] = { encoding: "utf8", data: text, bytes: bytes.length };
+            else {
+              let bin = "";
+              for (let i = 0; i < bytes.length; i += 8192)
+                bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+              entries[k.name] = { encoding: "base64", data: btoa(bin), bytes: bytes.length };
+            }
+          }
+          const payload = JSON.stringify({ exportedAt: new Date().toISOString(),
+            keyCount: Object.keys(entries).length, entries });
+          await audit(env, p.username, "systembackup.export", { keys: Object.keys(entries).length });
+          return new Response(payload, { headers: {
+            "content-type": "application/json",
+            "content-disposition": 'attachment; filename="html-to-app-backup.json"',
+            "cache-control": "no-store", "x-content-type-options": "nosniff" } });
         }
 
         if (path === "/api/admin/stats" && req.method === "GET")

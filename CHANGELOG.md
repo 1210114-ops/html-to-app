@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0 — 2026-12-19
+
+- Full-system backup: admin overview card with last-backup status and a
+  whitelist JSON export (projects, versions, icons, accounts, personal
+  backups, maintenance config; sessions/rate-limit/audit/secrets excluded).
+- `tools/backup-crypto.mjs`: passphrase-encrypted backup envelope
+  (PBKDF2-SHA256 600k + AES-256-GCM) for storing backups in a private repo.
+- `tools/restore.mjs`: decrypt + dry-run report, optional apply to a KV
+  namespace via the Cloudflare API. Account logins after restore need the
+  original `PASSWORD_PEPPER` secret, which is never part of a backup.
+- Tests: 133 passing.
+
 ## 1.4.2 — 2026-12-19
 
 - Admin overview: one-tap "End maintenance mode" button (with confirmation)

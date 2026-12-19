@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v1.4.0).
+// Local test harness: mock KV, exercise both workers end to end (v1.5.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -409,6 +409,18 @@ check("delete account cleans backups", (await upload.fetch(new Request("https://
 const audit3 = await (await get("/api/admin/audit", adminCookie)).json();
 check("backup audited", audit3.events.some((e) => e.action === "backup.create")
   && audit3.events.some((e) => e.action === "backup.restore"));
+
+
+// --- system backup export ---
+const sysStatus = await (await get("/api/admin/system-backup", adminCookie)).json();
+check("system backup status endpoint", sysStatus.ok === true && "last" in sysStatus);
+check("system backup export admin only", (await get("/api/admin/system-backup/export", aliceCookie3)).status === 403);
+const sysExport = await (await get("/api/admin/system-backup/export", adminCookie)).json();
+const sysKeys = Object.keys(sysExport.entries);
+check("system export whitelist excludes session/ratelimit/audit",
+  sysKeys.length > 0 && !sysKeys.some((k) => k.startsWith("session:") || k.startsWith("ratelimit:") || k.startsWith("audit:"))
+  && sysKeys.some((k) => k.startsWith("meta:")) && sysKeys.some((k) => k.startsWith("user:")));
+check("system backup card in page", pageText.includes("全系統備份"));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -394,7 +394,7 @@ async function renderOverview() {
   const auditCard = el("div", "card");
   auditCard.append(el("h2", "", "最近活動"),
     ...(audit.length ? audit.map((e) => el("div", "muted", fmtTime(e.at) + " · " + e.actor + " · " + e.action)) : [el("p", "muted", "尚無紀錄")]));
-  app.replaceChildren(card, await adminBackupsCard(), await maintenanceCard(), auditCard);
+  app.replaceChildren(card, await adminBackupsCard(), await systemBackupCard(), await maintenanceCard(), auditCard);
 }
 
 // ---------- 帳號管理 ----------
@@ -546,6 +546,22 @@ async function adminBackupsCard() {
         u.username + "：" + fmtBytes(u.usedBytes) + " / " + fmtBytes(u.quotaBytes) +
         "（" + u.backups + " 個備份）")));
   } catch (e) { card.append(el("p", "err", e.message)); }
+  return card;
+}
+
+
+async function systemBackupCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "全系統備份"));
+  try {
+    const d = await api("/api/admin/system-backup");
+    card.append(el("p", "muted", d.last
+      ? "上次備份到私人 GitHub repo：" + fmtTime(d.last.at) + " · " + d.last.keyCount +
+        " keys · " + fmtBytes(d.last.bytes) + " · commit " + String(d.last.commit || "").slice(0, 8)
+      : "尚未備份到私人 GitHub repo。跟 Agent 說「備份到 GitHub」即可執行加密備份。"));
+  } catch (e) { card.append(el("p", "err", e.message)); }
+  card.append(btn("下載全量備份 JSON（未加密，妥善保管）", "small",
+    () => { location.href = "/api/admin/system-backup/export"; }));
   return card;
 }
 
