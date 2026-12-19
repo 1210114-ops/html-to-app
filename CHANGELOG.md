@@ -1,6 +1,20 @@
 # Changelog
 
-## 2.4.0 — 2026-12-19
+## 2.4.0.1 — 2026-12-19
+
+- Performance: parallel KV reads (project list, storage stats, audit log)
+  and parallel overview cards.
+
+## 2.4.0.0 — 2026-12-19
+
+- Batch operations (multi-select backup/tag/delete).
+- Custom short slug links (unique, reserved words blocked, coexists with
+  random links; guessable, not for sensitive content).
+- Admin detailed audit log export (JSON/CSV, range + action filter).
+- Upload failure audit logging, icon PNG auto-compression under 512KB,
+  upload timeout 180s, login notice popup with toast hints.
+
+## 2.3.1.1 — 2026-12-19
 
 - Upload failure-point fixes: 180s upload timeout with clear timeout
   guidance, client-side size/type prechecks, icon re-encode when over
