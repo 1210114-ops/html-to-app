@@ -877,6 +877,18 @@ async function dashboardCard() {
       el("p", "muted", "藍=上傳/發布 綠=登入（近 14 日）· 錯誤事件 " + d.errors
         + " · 使用者 " + d.userCount + " · KV 估算 " + fmtBytes(d.stats.totalBytes)
         + " / 1GB · 專案 " + d.stats.projects + " · 總開啟 " + (d.stats.totalOpens || 0)),
+      el("p", "muted", "🩺 健康：Workers " + d.modules.health.workers + " · KV " + d.modules.health.kv
+        + " · R2 " + d.modules.health.r2 + " · D1 " + d.modules.health.d1),
+      el("p", "muted", "📡 API：請求(audit) " + d.modules.api.requests + " · 錯誤率 " + d.modules.api.errorRate
+        + "% · 延遲 " + d.modules.api.latency),
+      el("p", "muted", "👥 使用：DAU≈" + d.modules.usage.dauApprox + "（" + d.modules.usage.note + "）"
+        + " · 🤖 Agent 發布 " + d.modules.agent.publishes
+        + " · token 動作 " + JSON.stringify(d.modules.agent.tokenActions)),
+      el("p", "muted", "🔁 版本：發布 " + d.modules.versions.publishes + " · 回滾 " + d.modules.versions.rollbacks
+        + " · 失敗 " + d.modules.versions.failures),
+      el("p", "muted", "🛡️ 安全：登入失敗 " + JSON.stringify(d.modules.security.loginFail)),
+      el("p", "muted", "💾 備份中心：上次系統備份 " + (d.modules.backup.last
+        ? JSON.stringify(d.modules.backup.last) : "無紀錄（手動匯出，自動排程未啟用）")),
       el("p", "muted", d.notice
         ? "📢 登入通知：" + (d.notice.enabled ? "啟用" : "停用")
           + " · 已讀 " + d.notice.read + "/" + d.notice.total

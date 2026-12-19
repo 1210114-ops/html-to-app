@@ -812,7 +812,32 @@ export default {
           try { noticeCfg = JSON.parse(await env.APPS_KV.get("notice:config") || "null"); } catch {}
           const noticeRead = noticeCfg
             ? users.filter((u) => u && u.noticeSeenVersion === noticeCfg.version).length : 0;
+          const actors = new Set(), loginFail = {}, tokenActions = {}, byAction = {};
+          let publishes = 0, rollbacks = 0, requests = 0;
+          for (const raw of raws) {
+            if (!raw) continue;
+            let e; try { e = JSON.parse(raw); } catch { continue; }
+            requests++;
+            byAction[e.action] = (byAction[e.action] || 0) + 1;
+            if (e.action === "login.success") actors.add(e.actor);
+            if (e.action === "login.fail") loginFail[e.actor] = (loginFail[e.actor] || 0) + 1;
+            if (String(e.actor).startsWith("token:")) tokenActions[e.action] = (tokenActions[e.action] || 0) + 1;
+            if (/publish|project\.create|project\.update/.test(e.action)) publishes++;
+            if (e.action === "project.rollback") rollbacks++;
+          }
+          const sysBackup = await env.APPS_KV.get("systembackup:last");
           return json({ ok: true, days, errors, userCount: users.filter(Boolean).length,
+            modules: {
+              health: { workers: "upload+apps 運作中", kv: "使用中", r2: "未啟用", d1: "未啟用" },
+              api: { requests, errors, errorRate: requests ? +(errors / requests * 100).toFixed(2) : 0,
+                latency: "無伺服器端量測（需 Workers Analytics，標示缺資料）" },
+              usage: { dauApprox: actors.size, note: "以 audit 登入成功 actor 近似" },
+              agent: { tokenActions, publishes },
+              versions: { publishes, rollbacks, failures: errors },
+              security: { loginFail },
+              backup: { last: sysBackup ? JSON.parse(sysBackup) : null },
+              byAction,
+            },
             notice: noticeCfg ? { enabled: !!noticeCfg.enabled, read: noticeRead,
               total: users.filter(Boolean).length } : null,
             stats: await storageStats(env) });

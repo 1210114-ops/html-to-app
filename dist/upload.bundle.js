@@ -1584,6 +1584,18 @@ async function dashboardCard() {
       el("p", "muted", "\u85CD=\u4E0A\u50B3/\u767C\u5E03 \u7DA0=\u767B\u5165\uFF08\u8FD1 14 \u65E5\uFF09\xB7 \u932F\u8AA4\u4E8B\u4EF6 " + d.errors
         + " \xB7 \u4F7F\u7528\u8005 " + d.userCount + " \xB7 KV \u4F30\u7B97 " + fmtBytes(d.stats.totalBytes)
         + " / 1GB \xB7 \u5C08\u6848 " + d.stats.projects + " \xB7 \u7E3D\u958B\u555F " + (d.stats.totalOpens || 0)),
+      el("p", "muted", "\u{1FA7A} \u5065\u5EB7\uFF1AWorkers " + d.modules.health.workers + " \xB7 KV " + d.modules.health.kv
+        + " \xB7 R2 " + d.modules.health.r2 + " \xB7 D1 " + d.modules.health.d1),
+      el("p", "muted", "\u{1F4E1} API\uFF1A\u8ACB\u6C42(audit) " + d.modules.api.requests + " \xB7 \u932F\u8AA4\u7387 " + d.modules.api.errorRate
+        + "% \xB7 \u5EF6\u9072 " + d.modules.api.latency),
+      el("p", "muted", "\u{1F465} \u4F7F\u7528\uFF1ADAU\u2248" + d.modules.usage.dauApprox + "\uFF08" + d.modules.usage.note + "\uFF09"
+        + " \xB7 \u{1F916} Agent \u767C\u5E03 " + d.modules.agent.publishes
+        + " \xB7 token \u52D5\u4F5C " + JSON.stringify(d.modules.agent.tokenActions)),
+      el("p", "muted", "\u{1F501} \u7248\u672C\uFF1A\u767C\u5E03 " + d.modules.versions.publishes + " \xB7 \u56DE\u6EFE " + d.modules.versions.rollbacks
+        + " \xB7 \u5931\u6557 " + d.modules.versions.failures),
+      el("p", "muted", "\u{1F6E1}\uFE0F \u5B89\u5168\uFF1A\u767B\u5165\u5931\u6557 " + JSON.stringify(d.modules.security.loginFail)),
+      el("p", "muted", "\u{1F4BE} \u5099\u4EFD\u4E2D\u5FC3\uFF1A\u4E0A\u6B21\u7CFB\u7D71\u5099\u4EFD " + (d.modules.backup.last
+        ? JSON.stringify(d.modules.backup.last) : "\u7121\u7D00\u9304\uFF08\u624B\u52D5\u532F\u51FA\uFF0C\u81EA\u52D5\u6392\u7A0B\u672A\u555F\u7528\uFF09")),
       el("p", "muted", d.notice
         ? "\u{1F4E2} \u767B\u5165\u901A\u77E5\uFF1A" + (d.notice.enabled ? "\u555F\u7528" : "\u505C\u7528")
           + " \xB7 \u5DF2\u8B80 " + d.notice.read + "/" + d.notice.total
@@ -3464,11 +3476,45 @@ var upload_default = {
           } catch {
           }
           const noticeRead = noticeCfg ? users.filter((u) => u && u.noticeSeenVersion === noticeCfg.version).length : 0;
+          const actors = /* @__PURE__ */ new Set(), loginFail = {}, tokenActions = {}, byAction = {};
+          let publishes = 0, rollbacks = 0, requests = 0;
+          for (const raw of raws) {
+            if (!raw) continue;
+            let e;
+            try {
+              e = JSON.parse(raw);
+            } catch {
+              continue;
+            }
+            requests++;
+            byAction[e.action] = (byAction[e.action] || 0) + 1;
+            if (e.action === "login.success") actors.add(e.actor);
+            if (e.action === "login.fail") loginFail[e.actor] = (loginFail[e.actor] || 0) + 1;
+            if (String(e.actor).startsWith("token:")) tokenActions[e.action] = (tokenActions[e.action] || 0) + 1;
+            if (/publish|project\.create|project\.update/.test(e.action)) publishes++;
+            if (e.action === "project.rollback") rollbacks++;
+          }
+          const sysBackup = await env.APPS_KV.get("systembackup:last");
           return json({
             ok: true,
             days,
             errors,
             userCount: users.filter(Boolean).length,
+            modules: {
+              health: { workers: "upload+apps \u904B\u4F5C\u4E2D", kv: "\u4F7F\u7528\u4E2D", r2: "\u672A\u555F\u7528", d1: "\u672A\u555F\u7528" },
+              api: {
+                requests,
+                errors,
+                errorRate: requests ? +(errors / requests * 100).toFixed(2) : 0,
+                latency: "\u7121\u4F3A\u670D\u5668\u7AEF\u91CF\u6E2C\uFF08\u9700 Workers Analytics\uFF0C\u6A19\u793A\u7F3A\u8CC7\u6599\uFF09"
+              },
+              usage: { dauApprox: actors.size, note: "\u4EE5 audit \u767B\u5165\u6210\u529F actor \u8FD1\u4F3C" },
+              agent: { tokenActions, publishes },
+              versions: { publishes, rollbacks, failures: errors },
+              security: { loginFail },
+              backup: { last: sysBackup ? JSON.parse(sysBackup) : null },
+              byAction
+            },
             notice: noticeCfg ? {
               enabled: !!noticeCfg.enabled,
               read: noticeRead,
