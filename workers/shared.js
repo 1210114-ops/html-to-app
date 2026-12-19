@@ -1,5 +1,22 @@
 // Shared helpers for upload + apps workers.
 export const MAX_BYTES = 2 * 1024 * 1024;
+export const MAX_ICON_BYTES = 512 * 1024;
+
+// Validate a PNG icon without decoding: magic bytes + IHDR dimensions.
+export function validatePngIcon(bytes, size) {
+  if (!bytes || bytes.length < 24) return false;
+  const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  for (let i = 0; i < 8; i++) if (bytes[i] !== magic[i]) return false;
+  if (String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]) !== "IHDR") return false;
+  const w = (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
+  const h = (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
+  return w === size && h === size;
+}
+
+export async function sha256BytesHex(bytes) {
+  const buf = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 export function json(obj, status = 200, extra = {}) {
   return new Response(JSON.stringify(obj), {
@@ -47,6 +64,8 @@ export function escapeHtml(s) {
 
 // Inject PWA meta into uploaded HTML without altering its own content otherwise.
 export function injectMeta(html, { id, title }) {
+  // Hosted icon/manifest must win: drop the file's own declarations.
+  html = html.replace(/<link[^>]+rel\s*=\s*["'][^"']*(apple-touch-icon|manifest)[^"']*["'][^>]*>/gi, "");
   const hasViewport = /<meta[^>]+name\s*=\s*["']viewport["']/i.test(html);
   const tags = [
     ...(hasViewport ? [] : [`<meta name="viewport" content="width=device-width, initial-scale=1">`]),
@@ -63,7 +82,7 @@ export function injectMeta(html, { id, title }) {
   return `<!DOCTYPE html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>${escapeHtml(title)}</title>\n${tags}\n</head><body>\n${html}\n</body></html>`;
 }
 
-export function manifestFor(id, title) {
+export function manifestFor(id, title, hasIcon = false) {
   return {
     name: title,
     short_name: title.slice(0, 12),
@@ -72,6 +91,9 @@ export function manifestFor(id, title) {
     display: "standalone",
     background_color: "#111111",
     theme_color: "#111111",
-    icons: [{ src: `/a/${id}/icon.png`, sizes: "180x180", type: "image/png", purpose: "any" }],
+    icons: [
+      { src: `/a/${id}/icon.png`, sizes: "180x180", type: "image/png", purpose: "any" },
+      ...(hasIcon ? [{ src: `/a/${id}/icon-512.png`, sizes: "512x512", type: "image/png", purpose: "any" }] : []),
+    ],
   };
 }
