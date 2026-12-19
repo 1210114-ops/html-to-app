@@ -789,6 +789,54 @@ export default {
             "cache-control": "no-store", "x-content-type-options": "nosniff" } });
         }
 
+
+        if (path === "/api/admin/dashboard" && req.method === "GET") {
+          const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 2000);
+          const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+          const days = {};
+          let errors = 0;
+          for (const raw of raws) {
+            if (!raw) continue;
+            let e; try { e = JSON.parse(raw); } catch { continue; }
+            const d = (e.at || "").slice(0, 10);
+            if (!d) continue;
+            days[d] = days[d] || { uploads: 0, logins: 0, errors: 0, actions: {} };
+            if (/upload|publish|project\.create/.test(e.action)) days[d].uploads++;
+            if (e.action === "login.success") days[d].logins++;
+            if (/fail|error/.test(e.action)) { days[d].errors++; errors++; }
+            days[d].actions[e.action] = (days[d].actions[e.action] || 0) + 1;
+          }
+          const usernames = await listUsernames(env);
+          const users = await Promise.all(usernames.map((n) => getUser(env, n)));
+          let noticeCfg = null;
+          try { noticeCfg = JSON.parse(await env.APPS_KV.get("notice:config") || "null"); } catch {}
+          const noticeRead = noticeCfg
+            ? users.filter((u) => u && u.noticeSeenVersion === noticeCfg.version).length : 0;
+          return json({ ok: true, days, errors, userCount: users.filter(Boolean).length,
+            notice: noticeCfg ? { enabled: !!noticeCfg.enabled, read: noticeRead,
+              total: users.filter(Boolean).length } : null,
+            stats: await storageStats(env) });
+        }
+
+        if (path === "/api/admin/users/batch" && req.method === "POST") {
+          const body = await readJson(req);
+          const names = Array.isArray(body.usernames) ? body.usernames.slice(0, 100) : [];
+          let changed = 0;
+          for (const name of names) {
+            if (name === p.username) continue;
+            const u = await getUser(env, name);
+            if (!u) continue;
+            if (body.action === "disable") u.disabled = true;
+            else if (body.action === "enable") u.disabled = false;
+            else if (body.action === "force-logout") u.sessionVersion = (u.sessionVersion || 1) + 1;
+            else continue;
+            if (body.action !== "enable") u.sessionVersion = (u.sessionVersion || 1) + 1;
+            await saveUser(env, u); changed++;
+          }
+          clearPrincipalCache();
+          await audit(env, p.username, "user.batch", { action: body.action, changed });
+          return json({ ok: true, changed });
+        }
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });
 

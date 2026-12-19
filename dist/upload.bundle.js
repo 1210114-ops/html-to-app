@@ -1561,6 +1561,37 @@ async function renderUpload(target) {
   app.replaceChildren(card);
 }
 
+
+async function dashboardCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "\u{1F4CA} \u5100\u8868\u677F / \u7CFB\u7D71\u5065\u5EB7"));
+  try {
+    const d = await api("/api/admin/dashboard");
+    const labels = Object.keys(d.days).sort().slice(-14);
+    const canvas = el("canvas"); canvas.width = 640; canvas.height = 180;
+    canvas.style.width = "100%";
+    const x = canvas.getContext("2d");
+    const max = Math.max(1, ...labels.map((l) => d.days[l].uploads + d.days[l].logins));
+    labels.forEach((l, i) => {
+      const bw = 640 / Math.max(labels.length, 1);
+      const uh = d.days[l].uploads / max * 140, lh = d.days[l].logins / max * 140;
+      x.fillStyle = "#4C8DFF"; x.fillRect(i * bw + 4, 160 - uh, bw / 2 - 4, uh);
+      x.fillStyle = "#34C759"; x.fillRect(i * bw + bw / 2, 160 - lh, bw / 2 - 4, lh);
+      x.fillStyle = "#888"; x.font = "10px sans-serif";
+      x.fillText(l.slice(5), i * bw + 2, 175);
+    });
+    card.append(canvas,
+      el("p", "muted", "\u85CD=\u4E0A\u50B3/\u767C\u5E03 \u7DA0=\u767B\u5165\uFF08\u8FD1 14 \u65E5\uFF09\xB7 \u932F\u8AA4\u4E8B\u4EF6 " + d.errors
+        + " \xB7 \u4F7F\u7528\u8005 " + d.userCount + " \xB7 KV \u4F30\u7B97 " + fmtBytes(d.stats.totalBytes)
+        + " / 1GB \xB7 \u5C08\u6848 " + d.stats.projects + " \xB7 \u7E3D\u958B\u555F " + (d.stats.totalOpens || 0)),
+      el("p", "muted", d.notice
+        ? "\u{1F4E2} \u767B\u5165\u901A\u77E5\uFF1A" + (d.notice.enabled ? "\u555F\u7528" : "\u505C\u7528")
+          + " \xB7 \u5DF2\u8B80 " + d.notice.read + "/" + d.notice.total
+        : "\u{1F4E2} \u767B\u5165\u901A\u77E5\uFF1A\u672A\u8A2D\u5B9A"));
+  } catch (e) { card.append(el("p", "err", e.message)); }
+  return card;
+}
+
 // ---------- \u7E3D\u89BD ----------
 async function renderOverview() {
   app.replaceChildren(skeletonCards());
@@ -1617,7 +1648,7 @@ async function renderOverview() {
   auditCard.append(el("h2", "", "\u6D3B\u52D5\u65E5\u8A8C"), auditNote, expRow, auditToggle, auditBody);
   const [bkCard, sysCard, maintCard, ntCard] = await Promise.all(
     [adminBackupsCard(), systemBackupCard(), maintenanceCard(), noticeCard()]);
-  app.replaceChildren(card, bkCard, sysCard, maintCard, ntCard, auditCard);
+  app.replaceChildren(await dashboardCard(), card, bkCard, sysCard, maintCard, ntCard, auditCard);
 }
 
 // ---------- \u5E33\u865F\u7BA1\u7406 ----------
@@ -1641,6 +1672,18 @@ async function renderAccounts() {
     }), errBox);
   const list = el("div", "card");
   list.append(el("h2", "", "\u5E33\u865F\uFF08" + users.length + "\uFF09"));
+  const batchRow = el("div", "row");
+  for (const [label, action] of [["\u6279\u6B21\u505C\u7528\uFF08\u9664\u81EA\u5DF1\uFF09", "disable"], ["\u6279\u6B21\u555F\u7528", "enable"], ["\u5168\u54E1\u5F37\u5236\u767B\u51FA\uFF08\u9664\u81EA\u5DF1\uFF09", "force-logout"]]) {
+    batchRow.append(btn(label, "small", async () => {
+      if (!confirm(label + "\uFF1F")) return;
+      try {
+        const r = await apiJson("/api/admin/users/batch", "POST",
+          { usernames: users.map((u) => u.username), action });
+        showToast("\u2705 \u5DF2\u8655\u7406 " + r.changed + " \u500B\u5E33\u865F"); renderAccounts();
+      } catch (e) { errBox.textContent = e.message; }
+    }));
+  }
+  list.append(batchRow);
   for (const u of users) {
     const row = el("div", "row");
     row.append(el("b", "", u.username), el("span", "badge", u.role),
@@ -3388,6 +3431,71 @@ var upload_default = {
             "cache-control": "no-store",
             "x-content-type-options": "nosniff"
           } });
+        }
+        if (path === "/api/admin/dashboard" && req.method === "GET") {
+          const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 2e3);
+          const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+          const days = {};
+          let errors = 0;
+          for (const raw of raws) {
+            if (!raw) continue;
+            let e;
+            try {
+              e = JSON.parse(raw);
+            } catch {
+              continue;
+            }
+            const d = (e.at || "").slice(0, 10);
+            if (!d) continue;
+            days[d] = days[d] || { uploads: 0, logins: 0, errors: 0, actions: {} };
+            if (/upload|publish|project\.create/.test(e.action)) days[d].uploads++;
+            if (e.action === "login.success") days[d].logins++;
+            if (/fail|error/.test(e.action)) {
+              days[d].errors++;
+              errors++;
+            }
+            days[d].actions[e.action] = (days[d].actions[e.action] || 0) + 1;
+          }
+          const usernames = await listUsernames(env);
+          const users = await Promise.all(usernames.map((n) => getUser(env, n)));
+          let noticeCfg = null;
+          try {
+            noticeCfg = JSON.parse(await env.APPS_KV.get("notice:config") || "null");
+          } catch {
+          }
+          const noticeRead = noticeCfg ? users.filter((u) => u && u.noticeSeenVersion === noticeCfg.version).length : 0;
+          return json({
+            ok: true,
+            days,
+            errors,
+            userCount: users.filter(Boolean).length,
+            notice: noticeCfg ? {
+              enabled: !!noticeCfg.enabled,
+              read: noticeRead,
+              total: users.filter(Boolean).length
+            } : null,
+            stats: await storageStats(env)
+          });
+        }
+        if (path === "/api/admin/users/batch" && req.method === "POST") {
+          const body = await readJson(req);
+          const names = Array.isArray(body.usernames) ? body.usernames.slice(0, 100) : [];
+          let changed = 0;
+          for (const name of names) {
+            if (name === p.username) continue;
+            const u = await getUser(env, name);
+            if (!u) continue;
+            if (body.action === "disable") u.disabled = true;
+            else if (body.action === "enable") u.disabled = false;
+            else if (body.action === "force-logout") u.sessionVersion = (u.sessionVersion || 1) + 1;
+            else continue;
+            if (body.action !== "enable") u.sessionVersion = (u.sessionVersion || 1) + 1;
+            await saveUser(env, u);
+            changed++;
+          }
+          clearPrincipalCache();
+          await audit(env, p.username, "user.batch", { action: body.action, changed });
+          return json({ ok: true, changed });
         }
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });

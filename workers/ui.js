@@ -854,6 +854,37 @@ async function renderUpload(target) {
   app.replaceChildren(card);
 }
 
+
+async function dashboardCard() {
+  const card = el("div", "card");
+  card.append(el("h2", "", "📊 儀表板 / 系統健康"));
+  try {
+    const d = await api("/api/admin/dashboard");
+    const labels = Object.keys(d.days).sort().slice(-14);
+    const canvas = el("canvas"); canvas.width = 640; canvas.height = 180;
+    canvas.style.width = "100%";
+    const x = canvas.getContext("2d");
+    const max = Math.max(1, ...labels.map((l) => d.days[l].uploads + d.days[l].logins));
+    labels.forEach((l, i) => {
+      const bw = 640 / Math.max(labels.length, 1);
+      const uh = d.days[l].uploads / max * 140, lh = d.days[l].logins / max * 140;
+      x.fillStyle = "#4C8DFF"; x.fillRect(i * bw + 4, 160 - uh, bw / 2 - 4, uh);
+      x.fillStyle = "#34C759"; x.fillRect(i * bw + bw / 2, 160 - lh, bw / 2 - 4, lh);
+      x.fillStyle = "#888"; x.font = "10px sans-serif";
+      x.fillText(l.slice(5), i * bw + 2, 175);
+    });
+    card.append(canvas,
+      el("p", "muted", "藍=上傳/發布 綠=登入（近 14 日）· 錯誤事件 " + d.errors
+        + " · 使用者 " + d.userCount + " · KV 估算 " + fmtBytes(d.stats.totalBytes)
+        + " / 1GB · 專案 " + d.stats.projects + " · 總開啟 " + (d.stats.totalOpens || 0)),
+      el("p", "muted", d.notice
+        ? "📢 登入通知：" + (d.notice.enabled ? "啟用" : "停用")
+          + " · 已讀 " + d.notice.read + "/" + d.notice.total
+        : "📢 登入通知：未設定"));
+  } catch (e) { card.append(el("p", "err", e.message)); }
+  return card;
+}
+
 // ---------- 總覽 ----------
 async function renderOverview() {
   app.replaceChildren(skeletonCards());
@@ -910,7 +941,7 @@ async function renderOverview() {
   auditCard.append(el("h2", "", "活動日誌"), auditNote, expRow, auditToggle, auditBody);
   const [bkCard, sysCard, maintCard, ntCard] = await Promise.all(
     [adminBackupsCard(), systemBackupCard(), maintenanceCard(), noticeCard()]);
-  app.replaceChildren(card, bkCard, sysCard, maintCard, ntCard, auditCard);
+  app.replaceChildren(await dashboardCard(), card, bkCard, sysCard, maintCard, ntCard, auditCard);
 }
 
 // ---------- 帳號管理 ----------
@@ -934,6 +965,18 @@ async function renderAccounts() {
     }), errBox);
   const list = el("div", "card");
   list.append(el("h2", "", "帳號（" + users.length + "）"));
+  const batchRow = el("div", "row");
+  for (const [label, action] of [["批次停用（除自己）", "disable"], ["批次啟用", "enable"], ["全員強制登出（除自己）", "force-logout"]]) {
+    batchRow.append(btn(label, "small", async () => {
+      if (!confirm(label + "？")) return;
+      try {
+        const r = await apiJson("/api/admin/users/batch", "POST",
+          { usernames: users.map((u) => u.username), action });
+        showToast("✅ 已處理 " + r.changed + " 個帳號"); renderAccounts();
+      } catch (e) { errBox.textContent = e.message; }
+    }));
+  }
+  list.append(batchRow);
   for (const u of users) {
     const row = el("div", "row");
     row.append(el("b", "", u.username), el("span", "badge", u.role),
