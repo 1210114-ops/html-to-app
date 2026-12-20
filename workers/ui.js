@@ -145,7 +145,7 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><h1>HTML-to-App</h1><span class="badge">v__VERSION__</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
-<div id="pull-hint" class="muted" style="text-align:center"></div><main id="app"></main>
+<div id="pull-hint" class="muted" style="text-align:center;display:none;height:0;overflow:hidden"></div><main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
 <button id="fab" hidden aria-label="上傳新專案">＋</button>
 <script nonce="__NONCE__">
@@ -340,6 +340,7 @@ function attachPullRefresh(hint, reload) {
   document.addEventListener("touchmove", (e) => {
     if (pullState.startY == null || !pullState.hint) return;
     const dy = e.touches[0].clientY - pullState.startY;
+    if (dy > 10) { pullState.hint.style.display = "block"; pullState.hint.style.height = "auto"; }
     pullState.hint.textContent = dy > 70 ? "放開重新整理" : "↓ 下拉重新整理";
     pullState.hint.style.transform = "translateY(" + Math.min(dy / 3, 30) + "px)";
   }, { passive: true });
@@ -348,7 +349,8 @@ function attachPullRefresh(hint, reload) {
         e.changedTouches[0].clientY - pullState.startY > 70 && pullState.reload)
       pullState.reload();
     pullState.startY = null;
-    if (pullState.hint) pullState.hint.style.transform = "";
+    if (pullState.hint) { pullState.hint.style.transform = "";
+      pullState.hint.style.display = "none"; pullState.hint.style.height = "0"; }
   }, { passive: true });
 }
 // ---------- 專案清單 ----------

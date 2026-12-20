@@ -828,7 +828,7 @@ export default {
           const sysBackup = await env.APPS_KV.get("systembackup:last");
           return json({ ok: true, days, errors, userCount: users.filter(Boolean).length,
             modules: {
-              health: { workers: "upload+apps 運作中", kv: "使用中", r2: "未啟用", d1: "未啟用" },
+              health: { workers: "upload+apps 運作中", kv: "使用中", r2: "未啟用", d1: "使用中" },
               api: { requests, errors, errorRate: requests ? +(errors / requests * 100).toFixed(2) : 0,
                 latency: "無伺服器端量測（需 Workers Analytics，標示缺資料）" },
               usage: { dauApprox: actors.size, note: "以 audit 登入成功 actor 近似" },
