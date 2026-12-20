@@ -834,7 +834,7 @@ check("audit export not truncated at 1000", expBulk.count >= 1005
   && expBulk.events.filter((e) => e.action === "bulk.event").length === 1005);
 
 // UI markers for upload fixes
-check("UI upload timeout 180s", pageText.includes("xhr.timeout = 180000"));
+check("UI upload timeout 180s", pageText.includes("xhr.timeout = 180000")
   && pageText.includes("請勿離開此頁") && pageText.includes("可能已上傳成功"));
 check("UI upload list failure not silent", pageText.includes("專案清單載入失敗")
   && pageText.includes("不在你的專案清單中"));
