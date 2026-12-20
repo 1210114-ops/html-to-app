@@ -35,7 +35,7 @@ main{max-width:880px;margin:0 auto;padding:18px 16px 130px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:24px;padding:18px;margin-bottom:14px;box-shadow:var(--hi),0 10px 30px rgba(0,0,0,.3)}
 .card.glass{background:var(--glass-strong);-webkit-backdrop-filter:blur(22px) saturate(180%);backdrop-filter:blur(22px) saturate(180%);box-shadow:var(--hi),var(--shadow)}
 .login-wrap{max-width:430px;margin:6vh auto 0}
-input,select,textarea{width:100%;font-size:16px;padding:13px 14px;border-radius:16px;border:1px solid var(--line);
+input,select,textarea{width:100%;max-width:100%;min-width:0;box-sizing:border-box;font-size:16px;padding:13px 14px;border-radius:16px;border:1px solid var(--line);
 background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.05));color:var(--text);margin:6px 0;box-shadow:var(--hi);outline:none}
 input:focus,select:focus,textarea:focus{border-color:rgba(120,175,255,.8);box-shadow:var(--hi),0 0 0 3px rgba(76,141,255,.25)}
 label{font-size:13px;color:var(--muted);display:block;margin-top:12px}
