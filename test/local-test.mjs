@@ -1,4 +1,4 @@
-// Local test harness: mock KV, exercise both workers end to end (v2.4.0.2).
+// Local test harness: mock KV, exercise both workers end to end (v2.4.1.0).
 import upload from "../workers/upload.js";
 import apps from "../workers/apps.js";
 
@@ -557,12 +557,12 @@ check("11MB upload rejected 413", (await uploadFile(aliceCookie3,
   new File([tooBig], "big.html", { type: "text/html" }))).status === 413);
 
 // --- 2.3.0: debug-fix regressions ---
-check("healthz version 2.4.0.2", (await (await upload.fetch(
-  new Request("https://u/healthz"), env )).json()).version === "2.4.0.2");
+check("healthz version 2.4.1.0", (await (await upload.fetch(
+  new Request("https://u/healthz"), env )).json()).version === "2.4.1.0");
 check("UI fix markers", pageText.includes("pullState.registered")
   && pageText.includes("clearTimeout(timer)") && pageText.includes("AbortController")
   && pageText.includes('html[data-theme="light"] #fab')
-  && pageText.includes("suppressClickUntil") && pageText.includes("v2.4.0.2"));
+  && pageText.includes("suppressClickUntil") && pageText.includes("v2.4.1.0"));
 
 // token default-deny + no admin inheritance
 const roTok = await (await post("/api/admin/tokens",
@@ -718,7 +718,7 @@ check("audit export admin only", (await get("/api/admin/audit/export", aliceCook
 check("audit export UI", pageText.includes("匯出日誌 JSON") && pageText.includes("匯出日誌 CSV") && pageText.includes("保留 90 天"));
 
 
-// --- 2.4.0.2: upload failure fixes ---
+// --- 2.4.1.0: upload failure fixes ---
 const fragUp = await uploadFile(adminCookie,
   new File(["<div><h1>片段</h1><p>hi</p></div>"], "frag.html", { type: "text/html" }));
 check("fragment upload accepted", fragUp.status === 200);
@@ -802,7 +802,7 @@ const retryPub = await post("/api/publish", { html: "<html><body>retry verify</b
 KV.get = origGet;
 check("read-back verify retries", retryPub.status === 200 && blobMisses === 2);
 
-// --- 2.4.0.2: audit export detail ---
+// --- 2.4.1.0: audit export detail ---
 check("audit export token 403", (await upload.fetch(
   new Request("https://u/api/admin/audit/export", { headers: admBearer }), env)).status === 403);
 const nowIso = new Date().toISOString();
@@ -834,7 +834,7 @@ check("audit export not truncated at 1000", expBulk.count >= 1005
   && expBulk.events.filter((e) => e.action === "bulk.event").length === 1005);
 
 // UI markers for upload fixes
-check("UI upload timeout 180s", pageText.includes("timeout: 180000")
+check("UI upload timeout 180s", pageText.includes("xhr.timeout = 180000"));
   && pageText.includes("請勿離開此頁") && pageText.includes("可能已上傳成功"));
 check("UI upload list failure not silent", pageText.includes("專案清單載入失敗")
   && pageText.includes("不在你的專案清單中"));
@@ -857,5 +857,8 @@ check("slug set", slugPatch.status === 200 && (await slugPatch.clone().json()).p
 check("slug serves content", (await apps.fetch(new Request("https://a/a/my-tool"), env)).status === 200);
 check("batch UI present", pageText.includes("批次操作") && pageText.includes("自訂短連結"));
 
+check("ux upload progress", pageText.includes("XMLHttpRequest") && pageText.includes("上傳中"));
+check("ux cache list", pageText.includes("hta-projects-"));
+check("ux pull hint", pageText.includes("pull-hint"));
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

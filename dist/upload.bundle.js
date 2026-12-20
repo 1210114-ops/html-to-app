@@ -1,5 +1,5 @@
 // workers/shared.js
-var VERSION = "2.4.0.2";
+var VERSION = "2.4.1.0";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
@@ -891,7 +891,7 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><h1>HTML-to-App</h1><span class="badge">v__VERSION__</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
-<main id="app"></main>
+<div id="pull-hint" class="muted" style="text-align:center"></div><main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
 <button id="fab" hidden aria-label="\u4E0A\u50B3\u65B0\u5C08\u6848">\uFF0B</button>
 <script nonce="__NONCE__">
@@ -1016,6 +1016,9 @@ function renderTabs() {
 }
 function showTab(id) {
   currentTab = id;
+  pullState.reload = id === "upload" ? null : () => showTab(id);
+  pullState.hint = document.getElementById("pull-hint");
+  attachPullRefresh(pullState.hint, pullState.reload);
   for (const b of tabsEl.children) b.className = b.dataset.tab === id ? "active" : "";
   const r = ({ projects: renderProjects, upload: renderUpload, backups: renderBackups,
      overview: renderOverview, accounts: renderAccounts,
@@ -1097,9 +1100,19 @@ function attachPullRefresh(hint, reload) {
 // ---------- \u5C08\u6848\u6E05\u55AE ----------
 const projView = { q: "", sort: "updated", tag: null };
 async function renderProjects() {
-  app.replaceChildren(skeletonCards());
-  try { projects = (await api("/api/projects")).projects; }
-  catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
+  const cacheKey = "hta-projects-" + (me ? me.username : "");
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(cacheKey) || "null"); } catch {}
+  if (cached && cached.length) { projects = cached; }
+  else app.replaceChildren(skeletonCards());
+  try {
+    projects = (await api("/api/projects")).projects;
+    try { localStorage.setItem(cacheKey, JSON.stringify(projects)); } catch {}
+  } catch (e) {
+    if (e.status === 401) { try { localStorage.removeItem(cacheKey); } catch {} }
+    if (!cached || !cached.length) { app.replaceChildren(el("p", "err", e.message)); return; }
+    showToast("\u{1F4F4} \u96E2\u7DDA/\u8F09\u5165\u5931\u6557\uFF0C\u986F\u793A\u4E0A\u6B21\u5217\u8868");
+  }
   const search = el("input"); search.placeholder = "\u{1F50D} \u641C\u5C0B\u540D\u7A31\u3001\u64C1\u6709\u8005\u6216\u6A19\u7C64";
   search.value = projView.q;
   const sortSel = el("select");
@@ -1523,8 +1536,30 @@ async function renderUpload(target) {
       if (title.value.trim()) fd.append("title", title.value.trim());
       if (note.value.trim()) fd.append("note", note.value.trim());
       if (useIcon) { fd.append("icon180", useIcon.icon180, "icon.png"); fd.append("icon512", useIcon.icon512, "icon-512.png"); }
-      const d = await api("/upload", { method: "POST", body: fd, timeout: 180000,
-        timeoutMessage: "\u4E0A\u50B3\u9023\u7DDA\u903E\u6642\uFF1A\u6A94\u6848\u53EF\u80FD\u5DF2\u4E0A\u50B3\u6210\u529F\uFF0C\u8ACB\u5148\u5230\u5C08\u6848\u6E05\u55AE\u78BA\u8A8D\uFF0C\u4E0D\u8981\u76F4\u63A5\u91CD\u8907\u4E0A\u50B3" });
+      const bar = el("div", "gauge"); const fill = el("div"); fill.style.width = "0%"; bar.append(fill);
+      const stage = el("p", "muted", "\u6E96\u5099\u4E0A\u50B3\u2026");
+      out.replaceChildren(stage, bar);
+      const d = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/upload");
+        xhr.setRequestHeader("x-requested-with", "fetch");
+        xhr.timeout = 180000;
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.round(ev.loaded / ev.total * 100);
+            fill.style.width = pct + "%";
+            stage.textContent = pct < 100 ? "\u4E0A\u50B3\u4E2D " + pct + "%" : "\u4E0A\u50B3\u5B8C\u6210\uFF0C\u4F3A\u670D\u5668\u8655\u7406\u4E2D\u2026";
+          }
+        };
+        xhr.onload = () => {
+          let data = {}; try { data = JSON.parse(xhr.responseText); } catch {}
+          if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+          else { const e = new Error(data.error?.message || "\u4E0A\u50B3\u5931\u6557"); e.status = xhr.status; e.code = data.error?.code; reject(e); }
+        };
+        xhr.onerror = () => reject(new Error("\u7DB2\u8DEF\u932F\u8AA4"));
+        xhr.ontimeout = () => reject(new Error("\u4E0A\u50B3\u9023\u7DDA\u903E\u6642\uFF1A\u6A94\u6848\u53EF\u80FD\u5DF2\u4E0A\u50B3\u6210\u529F\uFF0C\u8ACB\u5148\u5230\u5C08\u6848\u6E05\u55AE\u78BA\u8A8D\uFF0C\u4E0D\u8981\u76F4\u63A5\u91CD\u8907\u4E0A\u50B3"));
+        xhr.send(fd);
+      });
       const link = el("a", "", d.url); link.href = d.url; link.target = "_blank";
       out.append(el("p", "ok", "\u5B8C\u6210\uFF08v" + d.version + "\uFF09\uFF1A"), link,
         el("p", "muted", "\u7528 Safari \u958B\u555F\u5F8C\uFF0C\u5206\u4EAB \u2192 \u52A0\u5165\u4E3B\u756B\u9762\u3002"

@@ -145,7 +145,7 @@ html[data-theme="light"] .gauge{background:rgba(20,40,90,.12)}
 <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
 <header><h1>HTML-to-App</h1><span class="badge">v__VERSION__</span><span class="badge" id="role-badge" hidden></span><span class="who" id="who"></span></header>
 <div id="banner"></div>
-<main id="app"></main>
+<div id="pull-hint" class="muted" style="text-align:center"></div><main id="app"></main>
 <nav class="tabs" id="tabs" hidden></nav>
 <button id="fab" hidden aria-label="上傳新專案">＋</button>
 <script nonce="__NONCE__">
@@ -270,6 +270,9 @@ function renderTabs() {
 }
 function showTab(id) {
   currentTab = id;
+  pullState.reload = id === "upload" ? null : () => showTab(id);
+  pullState.hint = document.getElementById("pull-hint");
+  attachPullRefresh(pullState.hint, pullState.reload);
   for (const b of tabsEl.children) b.className = b.dataset.tab === id ? "active" : "";
   const r = ({ projects: renderProjects, upload: renderUpload, backups: renderBackups,
      overview: renderOverview, accounts: renderAccounts,
@@ -351,9 +354,19 @@ function attachPullRefresh(hint, reload) {
 // ---------- 專案清單 ----------
 const projView = { q: "", sort: "updated", tag: null };
 async function renderProjects() {
-  app.replaceChildren(skeletonCards());
-  try { projects = (await api("/api/projects")).projects; }
-  catch (e) { app.replaceChildren(el("p", "err", e.message)); return; }
+  const cacheKey = "hta-projects-" + (me ? me.username : "");
+  let cached = null;
+  try { cached = JSON.parse(localStorage.getItem(cacheKey) || "null"); } catch {}
+  if (cached && cached.length) { projects = cached; }
+  else app.replaceChildren(skeletonCards());
+  try {
+    projects = (await api("/api/projects")).projects;
+    try { localStorage.setItem(cacheKey, JSON.stringify(projects)); } catch {}
+  } catch (e) {
+    if (e.status === 401) { try { localStorage.removeItem(cacheKey); } catch {} }
+    if (!cached || !cached.length) { app.replaceChildren(el("p", "err", e.message)); return; }
+    showToast("📴 離線/載入失敗，顯示上次列表");
+  }
   const search = el("input"); search.placeholder = "🔍 搜尋名稱、擁有者或標籤";
   search.value = projView.q;
   const sortSel = el("select");
@@ -777,8 +790,30 @@ async function renderUpload(target) {
       if (title.value.trim()) fd.append("title", title.value.trim());
       if (note.value.trim()) fd.append("note", note.value.trim());
       if (useIcon) { fd.append("icon180", useIcon.icon180, "icon.png"); fd.append("icon512", useIcon.icon512, "icon-512.png"); }
-      const d = await api("/upload", { method: "POST", body: fd, timeout: 180000,
-        timeoutMessage: "上傳連線逾時：檔案可能已上傳成功，請先到專案清單確認，不要直接重複上傳" });
+      const bar = el("div", "gauge"); const fill = el("div"); fill.style.width = "0%"; bar.append(fill);
+      const stage = el("p", "muted", "準備上傳…");
+      out.replaceChildren(stage, bar);
+      const d = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/upload");
+        xhr.setRequestHeader("x-requested-with", "fetch");
+        xhr.timeout = 180000;
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.round(ev.loaded / ev.total * 100);
+            fill.style.width = pct + "%";
+            stage.textContent = pct < 100 ? "上傳中 " + pct + "%" : "上傳完成，伺服器處理中…";
+          }
+        };
+        xhr.onload = () => {
+          let data = {}; try { data = JSON.parse(xhr.responseText); } catch {}
+          if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+          else { const e = new Error(data.error?.message || "上傳失敗"); e.status = xhr.status; e.code = data.error?.code; reject(e); }
+        };
+        xhr.onerror = () => reject(new Error("網路錯誤"));
+        xhr.ontimeout = () => reject(new Error("上傳連線逾時：檔案可能已上傳成功，請先到專案清單確認，不要直接重複上傳"));
+        xhr.send(fd);
+      });
       const link = el("a", "", d.url); link.href = d.url; link.target = "_blank";
       out.append(el("p", "ok", "完成（v" + d.version + "）："), link,
         el("p", "muted", "用 Safari 開啟後，分享 → 加入主畫面。"

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.1.0 — 2026-12-20
+
+- UX: XHR upload progress + stage hints, global pull-to-refresh,
+  cached project list instant open, datetime input overflow fix.
+
 ## 2.4.0.2 — 2026-12-19
 
 - Performance: parallel stats reads, blob/icon KV cacheTtl, page ETag 304,
