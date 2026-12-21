@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.1.1 — 2026-12-21
+
+- KV list protection: project list/stats/users read from D1,
+  isolate stats cache, KV fallback.
+
 ## 2.4.1.0 — 2026-12-20
 
 - UX: XHR upload progress + stage hints, global pull-to-refresh,

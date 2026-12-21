@@ -62,6 +62,12 @@ export async function getUser(env, username) {
 // Usernames come from a paginated prefix scan, not a read-modify-write index
 // key (which lost entries under concurrency). Legacy users:index is ignored.
 export async function listUsernames(env) {
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const { results } = await env.DB.prepare("SELECT username FROM users").all();
+      if (results.length) return results.map((r) => r.username).sort();
+    } catch {}
+  }
   const names = await listAllKeys(env, "user:");
   return names.map((k) => k.slice(5)).filter(Boolean).sort();
 }

@@ -1,5 +1,5 @@
 // workers/shared.js
-var VERSION = "2.4.1.0";
+var VERSION = "2.4.1.1";
 var MAX_BYTES = 10 * 1024 * 1024;
 var MAX_ICON_BYTES = 512 * 1024;
 async function listAllKeys(env, prefix = "") {
@@ -129,6 +129,13 @@ async function getUser(env, username) {
   }
 }
 async function listUsernames(env) {
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const { results } = await env.DB.prepare("SELECT username FROM users").all();
+      if (results.length) return results.map((r) => r.username).sort();
+    } catch {
+    }
+  }
   const names = await listAllKeys(env, "user:");
   return names.map((k) => k.slice(5)).filter(Boolean).sort();
 }
@@ -659,6 +666,30 @@ async function deleteProject(env, principal2, meta) {
   return meta;
 }
 async function listProjects(env, principal2, appsOrigin2) {
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const { results } = await env.DB.prepare(
+        "SELECT meta_json FROM projects WHERE deleted=0"
+      ).all();
+      const metas2 = results.map((r) => JSON.parse(r.meta_json)).filter((m) => canAccessProject(principal2, m));
+      const stats2 = await Promise.all(metas2.map((m) => env.APPS_KV.get(`stats:${m.id}`)));
+      const out2 = metas2.map((meta, i) => {
+        const pm = publicMeta(meta, appsOrigin2);
+        try {
+          const st = stats2[i] ? JSON.parse(stats2[i]) : null;
+          pm.opens = st ? st.opens || 0 : 0;
+          pm.lastOpenAt = st ? st.lastOpenAt : null;
+        } catch {
+          pm.opens = 0;
+          pm.lastOpenAt = null;
+        }
+        return pm;
+      });
+      out2.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+      return out2;
+    } catch {
+    }
+  }
   const names = await listAllKeys(env, "meta:");
   const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
   const metas = [];
@@ -689,7 +720,47 @@ async function listProjects(env, principal2, appsOrigin2) {
   out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
   return out;
 }
+var statsCache = { at: 0, val: null };
 async function storageStats(env) {
+  if (statsCache.val && Date.now() - statsCache.at < 45e3) return statsCache.val;
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const { results } = await env.DB.prepare(
+        "SELECT meta_json FROM projects WHERE deleted=0"
+      ).all();
+      let projects2 = 0, versions2 = 0, htmlBytes2 = 0, iconBytes2 = 0;
+      const byOwner2 = {};
+      for (const r of results) {
+        const meta = normalizeMeta(JSON.parse(r.meta_json));
+        projects2++;
+        let ob = 0;
+        for (const v of meta.versions) {
+          versions2++;
+          htmlBytes2 += v.size || 0;
+          iconBytes2 += v.iconBytes || 0;
+          ob += (v.size || 0) + (v.iconBytes || 0);
+        }
+        byOwner2[meta.owner || "(legacy)"] = (byOwner2[meta.owner || "(legacy)"] || 0) + ob;
+      }
+      const ac = await env.DB.prepare("SELECT COUNT(*) c FROM audit").first();
+      const val = {
+        projects: projects2,
+        versions: versions2,
+        htmlBytes: htmlBytes2,
+        iconBytes: iconBytes2,
+        totalOpens: 0,
+        backupBytes: 0,
+        auditKeys: ac ? ac.c : 0,
+        totalBytes: htmlBytes2 + iconBytes2,
+        quotaBytes: 1024 * 1024 * 1024,
+        byOwner: byOwner2,
+        note: "D1 \u7D71\u8A08\uFF08\u4E0D\u542B\u5099\u4EFD\u7A7A\u9593\u7D30\u9805\uFF09"
+      };
+      statsCache = { at: Date.now(), val };
+      return val;
+    } catch {
+    }
+  }
   let projects = 0, versions = 0, htmlBytes = 0, iconBytes = 0;
   const byOwner = {};
   const metaNames = await listAllKeys(env, "meta:");

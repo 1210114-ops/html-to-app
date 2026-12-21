@@ -289,6 +289,24 @@ export async function deleteProject(env, principal, meta) {
 }
 
 export async function listProjects(env, principal, appsOrigin) {
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const { results } = await env.DB.prepare(
+        "SELECT meta_json FROM projects WHERE deleted=0").all();
+      const metas = results.map((r) => JSON.parse(r.meta_json))
+        .filter((m) => canAccessProject(principal, m));
+      const stats = await Promise.all(metas.map((m) => env.APPS_KV.get(`stats:${m.id}`)));
+      const out = metas.map((meta, i) => {
+        const pm = publicMeta(meta, appsOrigin);
+        try { const st = stats[i] ? JSON.parse(stats[i]) : null;
+          pm.opens = st ? st.opens || 0 : 0; pm.lastOpenAt = st ? st.lastOpenAt : null;
+        } catch { pm.opens = 0; pm.lastOpenAt = null; }
+        return pm;
+      });
+      out.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+      return out;
+    } catch {} // fall through to KV
+  }
   const names = await listAllKeys(env, "meta:");
   const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
   const metas = [];
@@ -312,7 +330,31 @@ export async function listProjects(env, principal, appsOrigin) {
   return out;
 }
 
+let statsCache = { at: 0, val: null };
 export async function storageStats(env) {
+  if (statsCache.val && Date.now() - statsCache.at < 45000) return statsCache.val;
+  if (env.DB && env.READ_META_D1 === "on") {
+    try {
+      const { results } = await env.DB.prepare(
+        "SELECT meta_json FROM projects WHERE deleted=0").all();
+      let projects = 0, versions = 0, htmlBytes = 0, iconBytes = 0;
+      const byOwner = {};
+      for (const r of results) {
+        const meta = normalizeMeta(JSON.parse(r.meta_json));
+        projects++; let ob = 0;
+        for (const v of meta.versions) { versions++; htmlBytes += v.size || 0;
+          iconBytes += v.iconBytes || 0; ob += (v.size || 0) + (v.iconBytes || 0); }
+        byOwner[meta.owner || "(legacy)"] = (byOwner[meta.owner || "(legacy)"] || 0) + ob;
+      }
+      const ac = await env.DB.prepare("SELECT COUNT(*) c FROM audit").first();
+      const val = { projects, versions, htmlBytes, iconBytes, totalOpens: 0,
+        backupBytes: 0, auditKeys: ac ? ac.c : 0,
+        totalBytes: htmlBytes + iconBytes, quotaBytes: 1024 * 1024 * 1024, byOwner,
+        note: "D1 統計（不含備份空間細項）" };
+      statsCache = { at: Date.now(), val };
+      return val;
+    } catch {}
+  }
   let projects = 0, versions = 0, htmlBytes = 0, iconBytes = 0;
   const byOwner = {};
   const metaNames = await listAllKeys(env, "meta:");
