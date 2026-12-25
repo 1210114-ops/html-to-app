@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1.0 — 2026-12-25
+
+- Audit reads via D1 (dashboard/list), slug cleanup on delete,
+  KV list protection wrap-up.
+
 ## 2.4.1.1 — 2026-12-21
 
 - KV list protection: project list/stats/users read from D1,

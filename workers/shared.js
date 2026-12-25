@@ -1,4 +1,4 @@
-export const VERSION = "2.4.1.1";
+export const VERSION = "2.5.1.0";
 // Shared helpers for upload + apps workers.
 export const MAX_BYTES = 10 * 1024 * 1024; // KV value cap is 25MiB; 10MB leaves headroom
 export const MAX_ICON_BYTES = 512 * 1024;

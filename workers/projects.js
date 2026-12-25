@@ -284,6 +284,7 @@ export async function deleteProject(env, principal, meta) {
   meta.rev = (meta.rev || 1) + 1;
   meta.updatedAt = new Date().toISOString();
   await saveMeta(env, meta);
+  if (meta.slug) await env.APPS_KV.delete(`slug:${meta.slug}`).catch(() => {});
   await audit(env, principal.username, "project.delete", { id: meta.id });
   return meta;
 }

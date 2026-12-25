@@ -256,7 +256,7 @@ export default {
         return pageResponse(env, req);
 
       if (path === "/api/bootstrap-status" && req.method === "GET") {
-        const names = await listUsernames(env);
+        const names = await listUsernames(env); // D1-backed since 2.4.1.1, no KV list
         return json({ ok: true, needsSetup: names.length === 0, legacyEnabled: false,
           maintenance: publicMaintenance(await getMaintenance(env)) });
       }
@@ -791,8 +791,18 @@ export default {
 
 
         if (path === "/api/admin/dashboard" && req.method === "GET") {
-          const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 2000);
-          const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+          let raws = null;
+          if (env.DB && env.READ_META_D1 === "on") {
+            try { const { results } = await env.DB.prepare(
+              "SELECT at,actor,action,detail_json FROM audit ORDER BY at DESC LIMIT 2000").all();
+              raws = results.map((r) => JSON.stringify({ at: r.at, actor: r.actor,
+                action: r.action, detail: JSON.parse(r.detail_json || "{}") }));
+            } catch { raws = null; }
+          }
+          if (!raws) {
+            const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 2000);
+            raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+          }
           const days = {};
           let errors = 0;
           for (const raw of raws) {
@@ -866,8 +876,18 @@ export default {
           return json({ ok: true, stats: await storageStats(env) });
 
         if (path === "/api/admin/audit" && req.method === "GET") {
-          const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 50);
-          const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+          let raws = null;
+          if (env.DB && env.READ_META_D1 === "on") {
+            try { const { results } = await env.DB.prepare(
+              "SELECT at,actor,action,detail_json FROM audit ORDER BY at DESC LIMIT 50").all();
+              raws = results.map((r) => JSON.stringify({ at: r.at, actor: r.actor,
+                action: r.action, detail: JSON.parse(r.detail_json || "{}") }));
+            } catch { raws = null; }
+          }
+          if (!raws) {
+            const names = (await listAllKeys(env, "audit:")).sort().reverse().slice(0, 50);
+            raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
+          }
           const events = [];
           for (const raw of raws) {
             if (!raw) continue;
