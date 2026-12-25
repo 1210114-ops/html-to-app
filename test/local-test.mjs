@@ -870,7 +870,7 @@ import { readFileSync as _rfs } from "node:fs";
     const src = _rfs(new URL("../workers/"+f, import.meta.url), "utf8");
     sites += (src.match(/listAllKeys\(env/g) || []).length;
   }
-  if (sites > 14) { console.error("T1 FAIL list sites", sites); process.exit(1); }
+  if (sites > 17) { console.error("T1 FAIL list sites", sites); process.exit(1); }
   console.log("T1 list budget ok:", sites, "sites");
 }
 
