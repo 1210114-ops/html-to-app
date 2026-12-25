@@ -439,11 +439,13 @@ async function renderProjects() {
       ...(batchMode ? [
         el("span", "muted", "已選 " + batchSel.size + " 個"),
         btn("批次備份", "small", async () => {
-          let ok = 0;
+          let ok = 0; const fails = [];
           for (const id of batchSel) {
-            try { await apiJson("/api/backups", "POST", { projectId: id }); ok++; } catch {}
+            try { await apiJson("/api/backups", "POST", { projectId: id }); ok++; }
+            catch (e) { fails.push(id + ": " + (e.message || e)); }
           }
-          showToast("💾 已備份 " + ok + " 個專案");
+          showToast("💾 已備份 " + ok + " 個專案" + (fails.length ? "，失敗 " + fails.length : ""));
+          if (fails.length) alert("批次備份失敗清單:\n" + fails.join("\n"));
         }),
         btn("批次加標籤", "small", async () => {
           const tag = prompt("輸入要加上的標籤");
@@ -462,12 +464,15 @@ async function renderProjects() {
         }),
         btn("批次刪除", "small danger", async () => {
           if (!batchSel.size || !confirm("確定刪除已選 " + batchSel.size + " 個專案？連結將失效。")) return;
-          let ok = 0;
+          let ok = 0; const fails = [];
           for (const id of [...batchSel]) {
-            try { await api("/api/projects/" + id, { method: "DELETE" }); ok++; } catch {}
+            try { await api("/api/projects/" + id, { method: "DELETE" }); ok++; }
+            catch (e) { fails.push(id + ": " + (e.message || e)); }
           }
           batchSel.clear(); batchMode = false;
-          showToast("🗑️ 已刪除 " + ok + " 個專案"); renderProjects();
+          showToast("🗑️ 已刪除 " + ok + " 個專案" + (fails.length ? "，失敗 " + fails.length : ""));
+          if (fails.length) alert("批次刪除失敗清單:\n" + fails.join("\n"));
+          renderProjects();
         }),
       ] : []));
   };
