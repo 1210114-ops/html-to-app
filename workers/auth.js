@@ -200,7 +200,18 @@ export async function requireAuth(req, env, rid, { role = null, mutation = false
   if (mutation && !isBearer && !csrfOk(req))
     return { response: err("CSRF", "缺少安全標頭或來源不符", 403, rid) };
   const p = await principal(req, env);
-  if (!p) return { response: err("AUTH", "未登入或登入已失效", 401, rid) };
+  if (!p) {
+    if (isBearer) { // Bearer failure rate limit: 20 failures / 15 min per IP
+      try {
+        const ip = req.headers.get("cf-connecting-ip") || "unknown";
+        const key = `bearerfail:${ip}`;
+        const cur = Number(await env.APPS_KV.get(key)) || 0;
+        if (cur >= 20) return { response: err("RATE", "嘗試次數過多，請稍後再試", 429, rid) };
+        await env.APPS_KV.put(key, String(cur + 1), { expirationTtl: 900 });
+      } catch {}
+    }
+    return { response: err("AUTH", "未登入或登入已失效", 401, rid) };
+  }
   if (p.mustChangePassword) {
     const path = new URL(req.url).pathname;
     if (!["/api/me", "/api/change-password", "/api/logout"].includes(path))

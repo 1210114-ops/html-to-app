@@ -294,7 +294,19 @@ async function requireAuth(req, env, rid, { role = null, mutation = false } = {}
   if (mutation && !isBearer && !csrfOk(req))
     return { response: err("CSRF", "\u7F3A\u5C11\u5B89\u5168\u6A19\u982D\u6216\u4F86\u6E90\u4E0D\u7B26", 403, rid) };
   const p = await principal(req, env);
-  if (!p) return { response: err("AUTH", "\u672A\u767B\u5165\u6216\u767B\u5165\u5DF2\u5931\u6548", 401, rid) };
+  if (!p) {
+    if (isBearer) {
+      try {
+        const ip = req.headers.get("cf-connecting-ip") || "unknown";
+        const key = `bearerfail:${ip}`;
+        const cur = Number(await env.APPS_KV.get(key)) || 0;
+        if (cur >= 20) return { response: err("RATE", "\u5617\u8A66\u6B21\u6578\u904E\u591A\uFF0C\u8ACB\u7A0D\u5F8C\u518D\u8A66", 429, rid) };
+        await env.APPS_KV.put(key, String(cur + 1), { expirationTtl: 900 });
+      } catch {
+      }
+    }
+    return { response: err("AUTH", "\u672A\u767B\u5165\u6216\u767B\u5165\u5DF2\u5931\u6548", 401, rid) };
+  }
   if (p.mustChangePassword) {
     const path = new URL(req.url).pathname;
     if (!["/api/me", "/api/change-password", "/api/logout"].includes(path))
@@ -3760,6 +3772,38 @@ var upload_default = {
           clearPrincipalCache();
           await audit(env, p.username, "user.batch", { action: body.action, changed });
           return json({ ok: true, changed });
+        }
+        if (path === "/api/admin/reconcile" && req.method === "GET") {
+          const out = { kv: {}, d1: {}, drift: [] };
+          try {
+            out.kv.meta = (await listAllKeys(env, "meta:")).length;
+          } catch {
+            out.kv.meta = null;
+          }
+          try {
+            out.kv.audit = (await listAllKeys(env, "audit:")).length;
+          } catch {
+            out.kv.audit = null;
+          }
+          if (env.DB) {
+            for (const t of ["projects", "users", "audit"]) {
+              try {
+                const r = await env.DB.prepare(`SELECT COUNT(*) c FROM ${t}`).first();
+                out.d1[t] = r ? r.c : null;
+              } catch {
+                out.d1[t] = null;
+              }
+            }
+          }
+          if (out.kv.meta != null && out.d1.projects != null && out.kv.meta !== out.d1.projects)
+            out.drift.push(`projects kv=${out.kv.meta} d1=${out.d1.projects}`);
+          if (out.kv.audit != null && out.d1.audit != null && out.kv.audit !== out.d1.audit)
+            out.drift.push(`audit kv=${out.kv.audit} d1=${out.d1.audit}`);
+          return json({ ok: true, reconcile: out });
+        }
+        if (path === "/api/admin/auto-backup" && req.method === "POST") {
+          await audit(env, p.username, "autobackup.trigger", {});
+          return json({ ok: true, note: "\u81EA\u52D5\u5099\u4EFD\u89F8\u767C\u5DF2\u8A18\u9304\uFF1B\u6392\u7A0B\u7531\u5916\u90E8 cron \u547C\u53EB\u6B64\u7AEF\u9EDE" });
         }
         if (path === "/api/admin/stats" && req.method === "GET")
           return json({ ok: true, stats: await storageStats(env) });
