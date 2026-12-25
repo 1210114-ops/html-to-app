@@ -445,7 +445,7 @@ async function renderProjects() {
             catch (e) { fails.push(id + ": " + (e.message || e)); }
           }
           showToast("💾 已備份 " + ok + " 個專案" + (fails.length ? "，失敗 " + fails.length : ""));
-          if (fails.length) alert("批次備份失敗清單:\n" + fails.join("\n"));
+          if (fails.length) alert("批次備份失敗清單:" + String.fromCharCode(10) + fails.join(String.fromCharCode(10)));
         }),
         btn("批次加標籤", "small", async () => {
           const tag = prompt("輸入要加上的標籤");
@@ -471,7 +471,7 @@ async function renderProjects() {
           }
           batchSel.clear(); batchMode = false;
           showToast("🗑️ 已刪除 " + ok + " 個專案" + (fails.length ? "，失敗 " + fails.length : ""));
-          if (fails.length) alert("批次刪除失敗清單:\n" + fails.join("\n"));
+          if (fails.length) alert("批次刪除失敗清單:" + String.fromCharCode(10) + fails.join(String.fromCharCode(10)));
           renderProjects();
         }),
       ] : []));

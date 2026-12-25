@@ -1287,9 +1287,7 @@ async function renderProjects() {
             catch (e) { fails.push(id + ": " + (e.message || e)); }
           }
           showToast("\u{1F4BE} \u5DF2\u5099\u4EFD " + ok + " \u500B\u5C08\u6848" + (fails.length ? "\uFF0C\u5931\u6557 " + fails.length : ""));
-          if (fails.length) alert("\u6279\u6B21\u5099\u4EFD\u5931\u6557\u6E05\u55AE:
-" + fails.join("
-"));
+          if (fails.length) alert("\u6279\u6B21\u5099\u4EFD\u5931\u6557\u6E05\u55AE:" + String.fromCharCode(10) + fails.join(String.fromCharCode(10)));
         }),
         btn("\u6279\u6B21\u52A0\u6A19\u7C64", "small", async () => {
           const tag = prompt("\u8F38\u5165\u8981\u52A0\u4E0A\u7684\u6A19\u7C64");
@@ -1315,9 +1313,7 @@ async function renderProjects() {
           }
           batchSel.clear(); batchMode = false;
           showToast("\u{1F5D1}\uFE0F \u5DF2\u522A\u9664 " + ok + " \u500B\u5C08\u6848" + (fails.length ? "\uFF0C\u5931\u6557 " + fails.length : ""));
-          if (fails.length) alert("\u6279\u6B21\u522A\u9664\u5931\u6557\u6E05\u55AE:
-" + fails.join("
-"));
+          if (fails.length) alert("\u6279\u6B21\u522A\u9664\u5931\u6557\u6E05\u55AE:" + String.fromCharCode(10) + fails.join(String.fromCharCode(10)));
           renderProjects();
         }),
       ] : []));
