@@ -861,7 +861,7 @@ check("ux upload progress", pageText.includes("XMLHttpRequest") && pageText.incl
 check("ux cache list", pageText.includes("hta-projects-"));
 check("ux pull hint", pageText.includes("pull-hint"));
 console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+
 // T1: KV list budget guard — listAllKeys call sites must not grow silently.
 import { readFileSync as _rfs } from "node:fs";
 {
@@ -873,3 +873,5 @@ import { readFileSync as _rfs } from "node:fs";
   if (sites > 14) { console.error("T1 FAIL list sites", sites); process.exit(1); }
   console.log("T1 list budget ok:", sites, "sites");
 }
+
+process.exit(fail ? 1 : 0);
