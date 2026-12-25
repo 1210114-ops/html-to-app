@@ -3128,21 +3128,21 @@ var upload_default = {
           return err("FORBIDDEN", "token \u7F3A\u5C11 projects:read scope", 403, rid);
         return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
       }
-      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version)?$/);
+      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version|\/restore|\/copy)?$/);
       if (proj) {
-        const [, id, sub] = proj;
+        const [, id, sub2] = proj;
         const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
         if (auth.response) return auth.response;
         const meta = await getMeta(env, id);
-        if (!meta || meta.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
+        if (!meta || meta.deleted && sub2 !== "/restore") return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
         if (!canAccessProject(auth.principal, meta))
           return err("FORBIDDEN", "\u7121\u6B0A\u5B58\u53D6\u6B64\u5C08\u6848", 403, rid);
         if (auth.principal.token) {
           const tp = auth.principal;
-          const allowed = !sub && req.method === "GET" && tokenScopeOk(tp, "projects:read") || sub === "/rollback" && req.method === "POST" && tokenScopeOk(tp, "projects:rollback");
+          const allowed = !sub2 && req.method === "GET" && tokenScopeOk(tp, "projects:read") || sub2 === "/rollback" && req.method === "POST" && tokenScopeOk(tp, "projects:rollback");
           if (!allowed) return err("FORBIDDEN", "token scope \u4E0D\u8DB3", 403, rid);
         }
-        if (!sub && req.method === "GET") {
+        if (!sub2 && req.method === "GET") {
           const view = normalizeMeta(meta);
           return json({
             ok: true,
@@ -3150,7 +3150,7 @@ var upload_default = {
             versions: publicVersions(view)
           });
         }
-        if (sub === "/download" && req.method === "GET") {
+        if (sub2 === "/download" && req.method === "GET") {
           const m = normalizeMeta(meta);
           const cur = m.versions.find((v) => v.v === m.currentVersion);
           const html = await env.APPS_KV.get(
@@ -3166,7 +3166,7 @@ var upload_default = {
             "x-content-type-options": "nosniff"
           } });
         }
-        if (!sub && req.method === "PATCH") {
+        if (!sub2 && req.method === "PATCH") {
           const body = await readJson(req);
           const m = await ensureMigrated(env, meta);
           if (body.expectedRev == null)
@@ -3216,11 +3216,11 @@ var upload_default = {
           );
           return json({ ok: true, project: publicMeta(m, appsOrigin(env)) });
         }
-        if (!sub && req.method === "DELETE") {
+        if (!sub2 && req.method === "DELETE") {
           await deleteProject(env, auth.principal, meta);
           return json({ ok: true, id, deleted: true });
         }
-        if (sub === "/pin-version" && req.method === "POST") {
+        if (sub2 === "/pin-version" && req.method === "POST") {
           const body = await readJson(req);
           const m = await ensureMigrated(env, meta);
           if (body.expectedRev == null)
@@ -3248,7 +3248,7 @@ var upload_default = {
           );
           return json({ ok: true, pinnedVersions: m.pinnedVersions });
         }
-        if (sub === "/rollback" && req.method === "POST") {
+        if (sub2 === "/rollback" && req.method === "POST") {
           const body = await readJson(req);
           try {
             const m = await rollbackVersion(env, auth.principal, meta, body.version, body.expectedRev);
@@ -3263,6 +3263,40 @@ var upload_default = {
               return err("CONFLICT", "\u5C08\u6848\u5DF2\u88AB\u5176\u4ED6\u64CD\u4F5C\u66F4\u65B0\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406", 409, rid);
             throw e;
           }
+        }
+        if (sub2 === "/restore" && req.method === "POST") {
+          if (auth.principal.token) return err("FORBIDDEN", "token \u4E0D\u53EF\u9084\u539F", 403, rid);
+          const m = normalizeMeta(meta);
+          m.deleted = false;
+          m.rev = (m.rev || 0) + 1;
+          m.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+          await saveMeta(env, m);
+          await audit(env, auth.principal.username, "project.restore", { id });
+          return json({
+            ok: true,
+            project: publicMeta(m, appsOrigin(env)),
+            hint: "\u5DF2\u5F9E\u56DE\u6536\u6876\u9084\u539F\uFF0C\u9023\u7D50\u91CD\u65B0\u751F\u6548"
+          });
+        }
+        if (sub2 === "/copy" && req.method === "POST") {
+          if (auth.principal.token) return err("FORBIDDEN", "token \u4E0D\u53EF\u8907\u88FD", 403, rid);
+          const m = normalizeMeta(meta);
+          const cur = m.versions.find((v) => v.v === m.currentVersion);
+          const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
+          if (!html) return err("STORE", "\u5167\u5BB9\u66AB\u6642\u4E0D\u53EF\u7528", 503, rid);
+          const created = await publishVersion(
+            env,
+            auth.principal,
+            {
+              id: newAppId(),
+              html,
+              fileSize: new TextEncoder().encode(html).length,
+              title: (m.title || "copy") + " (copy)",
+              note: "copy of " + id
+            }
+          );
+          await audit(env, auth.principal.username, "project.copy", { from: id, to: created.id });
+          return json({ ok: true, project: publicMeta(created, appsOrigin(env)) });
         }
         return err("VALIDATE", "\u8DEF\u5F91\u4E0D\u5B58\u5728", 404, rid);
       }
@@ -3293,7 +3327,7 @@ var upload_default = {
         if (auth.response) return auth.response;
         const body = await readJson(req);
         const meta = body.projectId ? await getMeta(env, String(body.projectId)) : null;
-        if (!meta || meta.deleted) return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
+        if (!meta || meta.deleted && sub !== "/restore") return err("VALIDATE", "\u5C08\u6848\u4E0D\u5B58\u5728", 404, rid);
         if (!canAccessProject(auth.principal, meta))
           return err("FORBIDDEN", "\u7121\u6B0A\u5099\u4EFD\u6B64\u5C08\u6848", 403, rid);
         const r = await createBackup(env, auth.principal, {
@@ -3312,11 +3346,11 @@ var upload_default = {
       }
       const bk = path.match(/^\/api\/backups\/([A-Za-z0-9_-]{16,})(\/restore|\/download)?$/);
       if (bk) {
-        const [, bid, sub] = bk;
+        const [, bid, sub2] = bk;
         const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
         if (auth.response) return auth.response;
         try {
-          if (!sub && req.method === "DELETE") {
+          if (!sub2 && req.method === "DELETE") {
             const okDel = await deleteBackup(env, auth.principal.username, auth.principal.username, bid);
             if (!okDel) return err("VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404, rid);
             const metas = await listBackups(env, auth.principal.username);
@@ -3327,7 +3361,7 @@ var upload_default = {
               quotaBytes: await backupQuota(env, auth.principal.username)
             });
           }
-          if (sub === "/download" && req.method === "GET") {
+          if (sub2 === "/download" && req.method === "GET") {
             const got = await readBackupPayload(env, auth.principal.username, bid);
             if (!got) return err("VALIDATE", "\u5099\u4EFD\u4E0D\u5B58\u5728", 404, rid);
             await audit(env, auth.principal.username, "backup.download", { id: bid });
@@ -3341,7 +3375,7 @@ var upload_default = {
               }
             });
           }
-          if (sub === "/restore" && req.method === "POST") {
+          if (sub2 === "/restore" && req.method === "POST") {
             const body = await readJson(req);
             const r = await restoreBackup(
               env,
@@ -3380,7 +3414,13 @@ var upload_default = {
         if (p.token) return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u7BA1\u7406\u7AEF\u9EDE", 403, rid);
         if (path === "/api/admin/tokens" && req.method === "GET") {
           const tokens = [];
-          for (const name of await listAllKeys(env, "apitoken:")) {
+          let tokenNames = null;
+          try {
+            const idxRaw = await env.APPS_KV.get("apitokens:index");
+            if (idxRaw) tokenNames = JSON.parse(idxRaw).map((h) => `apitoken:${h}`);
+          } catch {
+          }
+          for (const name of tokenNames || await listAllKeys(env, "apitoken:")) {
             const raw = await env.APPS_KV.get(name);
             if (!raw) continue;
             let r;
@@ -3429,6 +3469,13 @@ var upload_default = {
             revoked: false
           };
           await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(rec));
+          try {
+            const idxRaw = await env.APPS_KV.get("apitokens:index");
+            const idx = idxRaw ? JSON.parse(idxRaw) : [];
+            idx.push(hash);
+            await env.APPS_KV.put("apitokens:index", JSON.stringify(idx));
+          } catch {
+          }
           await audit(env, p.username, "token.create", { name: rec.name, owner, scopes });
           return json({ ok: true, token, record: { ...rec } });
         }

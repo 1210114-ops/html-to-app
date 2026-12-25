@@ -407,13 +407,13 @@ export default {
         return json({ ok: true, projects: await listProjects(env, auth.principal, appsOrigin(env)) });
       }
 
-      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version)?$/);
+      const proj = path.match(/^\/api\/projects\/([A-Za-z0-9_-]{16,})(\/rollback|\/download|\/pin-version|\/restore|\/copy)?$/);
       if (proj) {
         const [, id, sub] = proj;
         const auth = await requireAuth(req, env, rid, { mutation: req.method !== "GET" });
         if (auth.response) return auth.response;
         const meta = await getMeta(env, id);
-        if (!meta || meta.deleted) return err("VALIDATE", "專案不存在", 404, rid);
+        if (!meta || (meta.deleted && sub !== "/restore")) return err("VALIDATE", "專案不存在", 404, rid);
         if (!canAccessProject(auth.principal, meta))
           return err("FORBIDDEN", "無權存取此專案", 403, rid);
         if (auth.principal.token) {
@@ -531,6 +531,26 @@ export default {
             throw e;
           }
         }
+        if (sub === "/restore" && req.method === "POST") {
+          if (auth.principal.token) return err("FORBIDDEN", "token 不可還原", 403, rid);
+          const m = normalizeMeta(meta); m.deleted = false; m.rev = (m.rev || 0) + 1;
+          m.updatedAt = new Date().toISOString(); await saveMeta(env, m);
+          await audit(env, auth.principal.username, "project.restore", { id });
+          return json({ ok: true, project: publicMeta(m, appsOrigin(env)),
+            hint: "已從回收桶還原，連結重新生效" });
+        }
+        if (sub === "/copy" && req.method === "POST") {
+          if (auth.principal.token) return err("FORBIDDEN", "token 不可複製", 403, rid);
+          const m = normalizeMeta(meta);
+          const cur = m.versions.find((v) => v.v === m.currentVersion);
+          const html = await env.APPS_KV.get(meta.versions ? blobKeyFor(id, cur) : `html:${id}`);
+          if (!html) return err("STORE", "內容暫時不可用", 503, rid);
+          const created = await publishVersion(env, auth.principal,
+            { id: newAppId(), html, fileSize: new TextEncoder().encode(html).length,
+              title: (m.title || "copy") + " (copy)", note: "copy of " + id });
+          await audit(env, auth.principal.username, "project.copy", { from: id, to: created.id });
+          return json({ ok: true, project: publicMeta(created, appsOrigin(env)) });
+        }
         return err("VALIDATE", "路徑不存在", 404, rid);
       }
 
@@ -559,7 +579,7 @@ export default {
         if (auth.response) return auth.response;
         const body = await readJson(req);
         const meta = body.projectId ? await getMeta(env, String(body.projectId)) : null;
-        if (!meta || meta.deleted) return err("VALIDATE", "專案不存在", 404, rid);
+        if (!meta || (meta.deleted && sub !== "/restore")) return err("VALIDATE", "專案不存在", 404, rid);
         if (!canAccessProject(auth.principal, meta))
           return err("FORBIDDEN", "無權備份此專案", 403, rid);
         const r = await createBackup(env, auth.principal, {
@@ -621,7 +641,10 @@ export default {
 
         if (path === "/api/admin/tokens" && req.method === "GET") {
           const tokens = [];
-          for (const name of await listAllKeys(env, "apitoken:")) {
+          let tokenNames = null;
+          try { const idxRaw = await env.APPS_KV.get("apitokens:index");
+            if (idxRaw) tokenNames = JSON.parse(idxRaw).map((h) => `apitoken:${h}`); } catch {}
+          for (const name of tokenNames || await listAllKeys(env, "apitoken:")) {
             const raw = await env.APPS_KV.get(name);
             if (!raw) continue;
             let r; try { r = JSON.parse(raw); } catch { continue; }
@@ -652,6 +675,9 @@ export default {
             expiresAt: new Date(Date.now() + days * 86400000).toISOString(),
             lastUsedAt: null, revoked: false };
           await env.APPS_KV.put(`apitoken:${hash}`, JSON.stringify(rec));
+          try { const idxRaw = await env.APPS_KV.get("apitokens:index");
+            const idx = idxRaw ? JSON.parse(idxRaw) : []; idx.push(hash);
+            await env.APPS_KV.put("apitokens:index", JSON.stringify(idx)); } catch {}
           await audit(env, p.username, "token.create", { name: rec.name, owner, scopes });
           return json({ ok: true, token, record: { ...rec } });
         }
