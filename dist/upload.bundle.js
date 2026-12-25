@@ -844,11 +844,8 @@ async function storageStats(env) {
   };
 }
 
-// workers/ui.js
-function renderPage(nonce, config) {
-  return PAGE.replaceAll("__VERSION__", VERSION).replaceAll("__NONCE__", nonce).replace("__CONFIG__", JSON.stringify(config).replaceAll("<", "\\u003c"));
-}
-var PAGE = `<!DOCTYPE html>
+// workers/ui-a.js
+var PAGE_A = `<!DOCTYPE html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070A12">
@@ -1741,7 +1738,10 @@ async function renderUpload(target) {
 }
 
 
-async function dashboardCard() {
+`;
+
+// workers/ui-b.js
+var PAGE_B = `async function dashboardCard() {
   const card = el("div", "card");
   card.append(el("h2", "", "\u{1F4CA} \u5100\u8868\u677F / \u7CFB\u7D71\u5065\u5EB7"));
   try {
@@ -2377,6 +2377,12 @@ boot();
 <\/script>
 </body></html>`;
 
+// workers/ui.js
+function renderPage(nonce, config) {
+  return PAGE.replaceAll("__VERSION__", VERSION).replaceAll("__NONCE__", nonce).replace("__CONFIG__", JSON.stringify(config).replaceAll("<", "\\u003c"));
+}
+var PAGE = PAGE_A + PAGE_B;
+
 // workers/backups.js
 var DEFAULT_BACKUP_QUOTA = 10 * 1024 * 1024;
 var MAX_DECOMPRESSED = 32 * 1024 * 1024;
@@ -2699,7 +2705,7 @@ function pageResponse(env, req) {
   });
 }
 var readJson = (req) => req.json().catch(() => ({}));
-var TOKEN_SCOPES = ["projects:read", "projects:write", "projects:rollback"];
+var TOKEN_SCOPES = ["projects:read", "projects:write", "projects:rollback", "backups:trigger"];
 function tokenScopeOk(principal2, scope) {
   return !principal2.token || principal2.token.scopes.includes(scope);
 }
@@ -3001,7 +3007,7 @@ var upload_default = {
         });
       }
       if ((req.headers.get("authorization") || "").startsWith("Bearer hta_")) {
-        const allowed = path === "/api/publish" && req.method === "POST" || path === "/api/projects" && req.method === "GET" || /^\/api\/projects\/[A-Za-z0-9_-]{16,}$/.test(path) && req.method === "GET" || /^\/api\/projects\/[A-Za-z0-9_-]{16,}\/rollback$/.test(path) && req.method === "POST";
+        const allowed = path === "/api/publish" && req.method === "POST" || path === "/api/projects" && req.method === "GET" || /^\/api\/projects\/[A-Za-z0-9_-]{16,}$/.test(path) && req.method === "GET" || /^\/api\/projects\/[A-Za-z0-9_-]{16,}\/rollback$/.test(path) && req.method === "POST" || path === "/api/admin/auto-backup" && req.method === "POST";
         if (!allowed) return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u6B64\u7AEF\u9EDE", 403, rid);
       }
       const maintCfg = await getMaintenance(env);
@@ -3439,7 +3445,8 @@ var upload_default = {
         );
         if (auth.response) return auth.response;
         const p = auth.principal;
-        if (p.token) return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u7BA1\u7406\u7AEF\u9EDE", 403, rid);
+        if (p.token && !(path === "/api/admin/auto-backup" && tokenScopeOk(p, "backups:trigger")))
+          return err("FORBIDDEN", "API token \u4E0D\u53EF\u5B58\u53D6\u7BA1\u7406\u7AEF\u9EDE", 403, rid);
         if (path === "/api/admin/tokens" && req.method === "GET") {
           const tokens = [];
           let tokenNames = null;

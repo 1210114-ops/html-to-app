@@ -47,7 +47,7 @@ function pageResponse(env, req) {
 
 const readJson = (req) => req.json().catch(() => ({}));
 
-const TOKEN_SCOPES = ["projects:read", "projects:write", "projects:rollback"];
+const TOKEN_SCOPES = ["projects:read", "projects:write", "projects:rollback", "backups:trigger"];
 function tokenScopeOk(principal, scope) {
   return !principal.token || principal.token.scopes.includes(scope);
 }
@@ -267,7 +267,8 @@ export default {
           (path === "/api/publish" && req.method === "POST") ||
           (path === "/api/projects" && req.method === "GET") ||
           (/^\/api\/projects\/[A-Za-z0-9_-]{16,}$/.test(path) && req.method === "GET") ||
-          (/^\/api\/projects\/[A-Za-z0-9_-]{16,}\/rollback$/.test(path) && req.method === "POST");
+          (/^\/api\/projects\/[A-Za-z0-9_-]{16,}\/rollback$/.test(path) && req.method === "POST") ||
+          (path === "/api/admin/auto-backup" && req.method === "POST");
         if (!allowed) return err("FORBIDDEN", "API token 不可存取此端點", 403, rid);
       }
 
@@ -637,7 +638,8 @@ export default {
           { role: "admin", mutation: req.method !== "GET" });
         if (auth.response) return auth.response;
         const p = auth.principal;
-        if (p.token) return err("FORBIDDEN", "API token 不可存取管理端點", 403, rid);
+        if (p.token && !(path === "/api/admin/auto-backup" && tokenScopeOk(p, "backups:trigger")))
+          return err("FORBIDDEN", "API token 不可存取管理端點", 403, rid);
 
         if (path === "/api/admin/tokens" && req.method === "GET") {
           const tokens = [];
