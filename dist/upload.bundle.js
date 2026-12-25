@@ -679,8 +679,9 @@ async function deleteProject(env, principal2, meta) {
   await audit(env, principal2.username, "project.delete", { id: meta.id });
   return meta;
 }
+var d1Fail = { n: 0, until: 0 };
 async function listProjects(env, principal2, appsOrigin2) {
-  if (env.DB && env.READ_META_D1 === "on") {
+  if (env.DB && env.READ_META_D1 === "on" && Date.now() > d1Fail.until) {
     try {
       const { results } = await env.DB.prepare(
         "SELECT meta_json FROM projects WHERE deleted=0"
@@ -702,9 +703,19 @@ async function listProjects(env, principal2, appsOrigin2) {
       out2.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
       return out2;
     } catch {
+      d1Fail.n++;
+      if (d1Fail.n >= 3) {
+        d1Fail.until = Date.now() + 6e4;
+        d1Fail.n = 0;
+      }
     }
   }
-  const names = await listAllKeys(env, "meta:");
+  let names;
+  try {
+    names = await listAllKeys(env, "meta:");
+  } catch {
+    return [];
+  }
   const raws = await Promise.all(names.map((n) => env.APPS_KV.get(n)));
   const metas = [];
   for (const raw of raws) {
